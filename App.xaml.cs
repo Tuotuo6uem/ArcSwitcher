@@ -1,0 +1,381 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows;
+using System.Windows.Threading;
+using ArcSwitcher.Core;
+using ArcSwitcher.Native;
+using ArcSwitcher.UI;
+using WinForms = System.Windows.Forms;
+
+namespace ArcSwitcher;
+
+public partial class App : System.Windows.Application
+{
+    private ArcLayoutConfig _config = new();
+    private InputHookManager? _hookManager;
+    private SwitcherOverlayWindow? _overlayWindow;
+    private SettingsWindow? _settingsWindow;
+    private WindowEnumerator? _enumerator;
+    private WinForms.NotifyIcon? _trayIcon;
+    private Mutex? _singleInstanceMutex;
+
+    // Tray menu items synced with settings
+    private WinForms.ToolStripMenuItem? _pauseItem;
+    private WinForms.ToolStripMenuItem? _themeLightItem;
+    private WinForms.ToolStripMenuItem? _themeDarkItem;
+    private WinForms.ToolStripMenuItem? _themeSystemItem;
+    private WinForms.ToolStripMenuItem? _sideRightItem;
+    private WinForms.ToolStripMenuItem? _sideLeftItem;
+    private WinForms.ToolStripMenuItem? _sideTopItem;
+    private WinForms.ToolStripMenuItem? _sideBottomItem;
+    private WinForms.ToolStripMenuItem? _autoStartItem;
+
+    private IntPtr _fgEventHook = IntPtr.Zero;
+    private IntPtr _minEventHook = IntPtr.Zero;
+    private Win32.WinEventDelegate? _winEventProc;
+    private DispatcherTimer? _previewCacheTimer;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        _singleInstanceMutex = new Mutex(true, "ArcSwitcher_SingleInstance_Mutex", out bool createdNew);
+        if (!createdNew)
+        {
+            Shutdown();
+            return;
+        }
+
+        _config = ConfigManager.Load();
+        _enumerator = new WindowEnumerator();
+        _overlayWindow = new SwitcherOverlayWindow(_enumerator, _config);
+
+        var helper = new System.Windows.Interop.WindowInteropHelper(_overlayWindow);
+        helper.EnsureHandle();
+
+        _hookManager = new InputHookManager();
+        _overlayWindow.SessionClosed += () =>
+        {
+            if (_hookManager != null)
+            {
+                _hookManager.IsSwitcherActive = false;
+            }
+        };
+
+        _hookManager.AltTabTriggered += reverse =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_overlayWindow == null || _hookManager == null) return;
+                bool opened = _overlayWindow.OpenSession(reverse);
+                if (!opened)
+                {
+                    _hookManager.IsSwitcherActive = false;
+                }
+            });
+        };
+
+        _hookManager.StepRequested += delta =>
+        {
+            Dispatcher.BeginInvoke(() => _overlayWindow?.StepSelection(delta));
+        };
+
+        _hookManager.MouseWheelScrolled += wheelDelta =>
+        {
+            Dispatcher.BeginInvoke(() => _overlayWindow?.OnMouseWheel(wheelDelta));
+        };
+
+        _hookManager.AltReleased += () =>
+        {
+            Dispatcher.BeginInvoke(() => _overlayWindow?.ConfirmSelection());
+        };
+
+        _hookManager.CancelRequested += () =>
+        {
+            Dispatcher.BeginInvoke(() => _overlayWindow?.CancelSession());
+        };
+
+        _hookManager.Install();
+        SetupBackgroundPreviewCaching();
+        SetupTrayIcon();
+
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => Cleanup();
+        DispatcherUnhandledException += (_, args) =>
+        {
+            args.Handled = true;
+            _overlayWindow?.CancelSession();
+        };
+    }
+
+    private void SetupBackgroundPreviewCaching()
+    {
+        if (_enumerator == null || _overlayWindow == null) return;
+
+        IntPtr ownHwnd = _overlayWindow.NativeHandle;
+        _ = Task.Run(() => _enumerator.WarmupVisiblePreviews(ownHwnd));
+
+        _winEventProc = OnWinEvent;
+        _fgEventHook = Win32.SetWinEventHook(
+            Win32.EVENT_SYSTEM_FOREGROUND,
+            Win32.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _winEventProc,
+            0,
+            0,
+            Win32.WINEVENT_OUTOFCONTEXT);
+
+        _minEventHook = Win32.SetWinEventHook(
+            Win32.EVENT_SYSTEM_MINIMIZESTART,
+            Win32.EVENT_SYSTEM_MINIMIZESTART,
+            IntPtr.Zero,
+            _winEventProc,
+            0,
+            0,
+            Win32.WINEVENT_OUTOFCONTEXT);
+
+        _previewCacheTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _previewCacheTimer.Tick += (_, _) =>
+        {
+            if (_overlayWindow?.IsSessionOpen == true || _enumerator == null) return;
+            IntPtr fg = Win32.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != _overlayWindow?.NativeHandle)
+            {
+                _ = Task.Run(() => _enumerator.CaptureWindowPreview(fg));
+            }
+        };
+        _previewCacheTimer.Start();
+    }
+
+    private void OnWinEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (hwnd == IntPtr.Zero || _enumerator == null || _overlayWindow == null) return;
+        if (hwnd == _overlayWindow.NativeHandle || _overlayWindow.IsSessionOpen) return;
+
+        if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)
+        {
+            _ = Task.Run(() => _enumerator.CaptureWindowPreview(hwnd));
+        }
+        else if (eventType == Win32.EVENT_SYSTEM_FOREGROUND)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(250);
+                _enumerator.CaptureWindowPreview(hwnd);
+            });
+        }
+    }
+
+    private void SetupTrayIcon()
+    {
+        var menu = new WinForms.ContextMenuStrip();
+
+        // 0. 预览
+        menu.Items.Add("打开弧形切换器预览", null, (_, _) => TriggerPreview());
+
+        // 1. 设置面板
+        menu.Items.Add("设置面板...", null, (_, _) => OpenSettingsWindow());
+        menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // 2. 临时暂停拦截
+        _pauseItem = new WinForms.ToolStripMenuItem("临时暂停拦截 Alt + Tab")
+        {
+            CheckOnClick = true
+        };
+        _pauseItem.CheckedChanged += (_, _) =>
+        {
+            bool paused = _pauseItem.Checked;
+            if (_hookManager != null)
+            {
+                _hookManager.IsPaused = paused;
+            }
+            if (paused)
+            {
+                _overlayWindow?.CancelSession();
+            }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Text = paused
+                    ? "ArcSwitcher (已暂停拦截)"
+                    : "ArcSwitcher - 弧形任务切换器 (Alt + Tab)";
+            }
+        };
+        menu.Items.Add(_pauseItem);
+
+        // 3. 主题配色子菜单
+        var themeMenu = new WinForms.ToolStripMenuItem("主题配色");
+        _themeLightItem = new WinForms.ToolStripMenuItem("纯白（亮色）", null, (_, _) => SetTheme(SwitcherThemeMode.Light));
+        _themeDarkItem = new WinForms.ToolStripMenuItem("深色", null, (_, _) => SetTheme(SwitcherThemeMode.Dark));
+        _themeSystemItem = new WinForms.ToolStripMenuItem("跟随系统", null, (_, _) => SetTheme(SwitcherThemeMode.System));
+        themeMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[]
+        {
+            _themeLightItem, _themeDarkItem, _themeSystemItem
+        });
+        menu.Items.Add(themeMenu);
+
+        // 5. 圆弧位置子菜单（上 / 下 / 左 / 右）
+        var sideMenu = new WinForms.ToolStripMenuItem("圆弧位置");
+        _sideRightItem = new WinForms.ToolStripMenuItem("屏幕右侧（向左推出）", null, (_, _) => SetSide(ArcSide.Right));
+        _sideLeftItem = new WinForms.ToolStripMenuItem("屏幕左侧（向右推出）", null, (_, _) => SetSide(ArcSide.Left));
+        _sideTopItem = new WinForms.ToolStripMenuItem("屏幕上方（向下推出）", null, (_, _) => SetSide(ArcSide.Top));
+        _sideBottomItem = new WinForms.ToolStripMenuItem("屏幕下方（向上推出）", null, (_, _) => SetSide(ArcSide.Bottom));
+        sideMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[]
+        {
+            _sideRightItem, _sideLeftItem, _sideTopItem, _sideBottomItem
+        });
+        menu.Items.Add(sideMenu);
+
+        // 4. 开机自动启动
+        _autoStartItem = new WinForms.ToolStripMenuItem("开机自动启动")
+        {
+            CheckOnClick = true,
+            Checked = StartupManager.IsAutoStartEnabled()
+        };
+        _autoStartItem.CheckedChanged += (_, _) =>
+        {
+            StartupManager.SetAutoStart(_autoStartItem.Checked);
+        };
+        menu.Items.Add(_autoStartItem);
+
+        menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add("退出 ArcSwitcher", null, (_, _) => Shutdown());
+
+        _trayIcon = new WinForms.NotifyIcon
+        {
+            Icon = CreateTrayIcon(),
+            Text = "ArcSwitcher - 弧形任务切换器 (Alt + Tab)",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        _trayIcon.DoubleClick += (_, _) => OpenSettingsWindow();
+
+        SyncTrayMenuChecks();
+    }
+
+    private void SetTheme(SwitcherThemeMode theme)
+    {
+        _config.Theme = theme;
+        ConfigManager.Save(_config);
+        SyncTrayMenuChecks();
+        _settingsWindow?.LoadFromConfig();
+    }
+
+    private void SetSide(ArcSide side)
+    {
+        _config.Side = side;
+        ConfigManager.Save(_config);
+        SyncTrayMenuChecks();
+        _settingsWindow?.LoadFromConfig();
+    }
+
+    private void SyncTrayMenuChecks()
+    {
+        if (_themeLightItem != null) _themeLightItem.Checked = _config.Theme == SwitcherThemeMode.Light;
+        if (_themeDarkItem != null) _themeDarkItem.Checked = _config.Theme == SwitcherThemeMode.Dark;
+        if (_themeSystemItem != null) _themeSystemItem.Checked = _config.Theme == SwitcherThemeMode.System;
+
+        if (_sideRightItem != null) _sideRightItem.Checked = _config.Side == ArcSide.Right;
+        if (_sideLeftItem != null) _sideLeftItem.Checked = _config.Side == ArcSide.Left;
+        if (_sideTopItem != null) _sideTopItem.Checked = _config.Side == ArcSide.Top;
+        if (_sideBottomItem != null) _sideBottomItem.Checked = _config.Side == ArcSide.Bottom;
+    }
+
+    private void TriggerPreview()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_overlayWindow == null || _hookManager == null) return;
+            _hookManager.IsSwitcherActive = true;
+            if (!_overlayWindow.OpenSession(false))
+            {
+                _hookManager.IsSwitcherActive = false;
+            }
+        });
+    }
+
+    private void OpenSettingsWindow()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_settingsWindow != null && _settingsWindow.IsLoaded)
+            {
+                _settingsWindow.LoadFromConfig();
+                _settingsWindow.Activate();
+                return;
+            }
+
+            _settingsWindow = new SettingsWindow(_config, SyncTrayMenuChecks, TriggerPreview);
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Show();
+            _settingsWindow.WindowState = WindowState.Normal;
+            _settingsWindow.Topmost = true;
+            _settingsWindow.Activate();
+            _settingsWindow.Topmost = false;
+        });
+    }
+
+    private static Icon CreateTrayIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bgBrush = new SolidBrush(Color.FromArgb(240, 28, 34, 48));
+        g.FillEllipse(bgBrush, 1, 1, 30, 30);
+
+        using var arcPen = new Pen(Color.FromArgb(230, 120, 195, 255), 2.8f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+        g.DrawArc(arcPen, 11, 5, 22, 22, 125, 110);
+
+        using var dotBrush = new SolidBrush(Color.White);
+        g.FillEllipse(dotBrush, 7, 13, 6, 6);
+
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        Cleanup();
+        base.OnExit(e);
+    }
+
+    private void Cleanup()
+    {
+        _previewCacheTimer?.Stop();
+        _previewCacheTimer = null;
+
+        if (_fgEventHook != IntPtr.Zero)
+        {
+            Win32.UnhookWinEvent(_fgEventHook);
+            _fgEventHook = IntPtr.Zero;
+        }
+        if (_minEventHook != IntPtr.Zero)
+        {
+            Win32.UnhookWinEvent(_minEventHook);
+            _minEventHook = IntPtr.Zero;
+        }
+
+        _hookManager?.Dispose();
+        _hookManager = null;
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+
+        _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
+    }
+}

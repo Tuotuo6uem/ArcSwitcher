@@ -1,0 +1,323 @@
+<Window x:Class="ArcSwitcher.UI.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ArcSwitcher 设置"
+        Width="520"
+        Height="680"
+        MinWidth="460"
+        MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        Background="#FFF4F6FA"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+    <Window.Resources>
+        <Style x:Key="SectionCard" TargetType="Border">
+            <Setter Property="Background" Value="#FFFFFFFF" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="18,14" />
+            <Setter Property="Margin" Value="0,0,0,12" />
+            <Setter Property="BorderBrush" Value="#FFE5E9F0" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="#FF1E2430" />
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+
+        <Style x:Key="RowLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="#FF333B4A" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="ValueBadge" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#FF2563EB" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="Width" Value="54" />
+            <Setter Property="TextAlignment" Value="Right" />
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部项目信息栏（GitHub 与邮箱） -->
+        <Border Grid.Row="0"
+                Background="#FFFFFFFF"
+                BorderBrush="#FFE5E9F0"
+                BorderThickness="0,0,0,1"
+                Padding="18,10">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock FontSize="12.5" Foreground="#FF6B7280" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <Run Text="GitHub: " />
+                    <Hyperlink NavigateUri="https://github.com/Tuotuo6uem/ArcSwitcher"
+                               RequestNavigate="GitHubLink_RequestNavigate"
+                               Foreground="#FF2563EB"
+                               TextDecorations="None">
+                        <Run Text="Tuotuo6uem/ArcSwitcher" />
+                    </Hyperlink>
+                </TextBlock>
+
+                <TextBlock FontSize="12.5" Foreground="#FF6B7280" VerticalAlignment="Center">
+                    <Run Text="Email: " />
+                    <Hyperlink Click="EmailLink_Click"
+                               Foreground="#FF2563EB"
+                               TextDecorations="None">
+                        <Run x:Name="EmailLinkRun" Text="tuotuo6uem@gmail.com" />
+                    </Hyperlink>
+                </TextBlock>
+            </WrapPanel>
+        </Border>
+
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto"
+                      Padding="18,16,18,6">
+            <StackPanel>
+                <!-- 一、圆弧与卡片布局 -->
+                <Border Style="{StaticResource SectionCard}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="圆弧与卡片布局" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="圆弧所在侧边" />
+                            <ComboBox x:Name="SideCombo" Grid.Column="1" Height="28" SelectionChanged="OnControlChanged">
+                                <ComboBoxItem Content="屏幕右侧（焦点向左推出）" Tag="Right" />
+                                <ComboBoxItem Content="屏幕左侧（焦点向右推出）" Tag="Left" />
+                                <ComboBoxItem Content="屏幕上方（扁弧 · 向下推出）" Tag="Top" />
+                                <ComboBoxItem Content="屏幕下方（扁弧 · 向上推出）" Tag="Bottom" />
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="圆弧水平位置" />
+                            <Slider x:Name="AnchorSlider" Grid.Column="1" Minimum="0.45" Maximum="0.82" TickFrequency="0.01" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AnchorValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="圆弧弯曲半径" />
+                            <Slider x:Name="RadiusSlider" Grid.Column="1" Minimum="0.35" Maximum="1.10" TickFrequency="0.02" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="RadiusValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="卡片角度间距" />
+                            <Slider x:Name="AngleSlider" Grid.Column="1" Minimum="8" Maximum="24" TickFrequency="0.5" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AngleValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="焦点推出距离" />
+                            <Slider x:Name="PopoutSlider" Grid.Column="1" Minimum="0.04" Maximum="0.28" TickFrequency="0.005" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="PopoutValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="卡片整体大小" />
+                            <Slider x:Name="CardSizeSlider" Grid.Column="1" Minimum="0.70" Maximum="1.40" TickFrequency="0.05" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CardSizeValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="焦点放大倍率" />
+                            <Slider x:Name="FocusScaleSlider" Grid.Column="1" Minimum="1.00" Maximum="1.30" TickFrequency="0.02" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="FocusScaleValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 二、外观与视觉细节 -->
+                <Border Style="{StaticResource SectionCard}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="外观与视觉细节" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="主题配色" />
+                            <ComboBox x:Name="ThemeCombo" Grid.Column="1" Height="28" SelectionChanged="OnControlChanged">
+                                <ComboBoxItem Content="纯白（亮色）" Tag="Light" />
+                                <ComboBoxItem Content="深色" Tag="Dark" />
+                                <ComboBoxItem Content="跟随系统" Tag="System" />
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="卡片标题栏显示" />
+                            <ComboBox x:Name="TitleBarCombo" Grid.Column="1" Height="28" SelectionChanged="OnControlChanged">
+                                <ComboBoxItem Content="全部卡片显示" Tag="Always" />
+                                <ComboBoxItem Content="仅焦点卡片显示" Tag="FocusedOnly" />
+                                <ComboBoxItem Content="隐藏（纯净预览）" Tag="Hidden" />
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="背景模糊强度" />
+                            <Slider x:Name="BlurSlider" Grid.Column="1" Minimum="0" Maximum="22" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="BlurValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <CheckBox x:Name="PlaceholderCheck"
+                                  Margin="0,2,0,10"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="窗口较少时使用半透明空框补全圆弧"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="空框不透明度" />
+                            <Slider x:Name="PlaceholderOpacitySlider" Grid.Column="1" Minimum="0.15" Maximum="1.00" TickFrequency="0.05" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="PlaceholderOpacityValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <CheckBox x:Name="HintBarCheck"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="显示左下角快捷操作提示条"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 三、滚动与交互手感 -->
+                <Border Style="{StaticResource SectionCard}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="滚动与交互手感" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="56" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="动画跟手度" />
+                            <Slider x:Name="SmoothSlider" Grid.Column="1" Minimum="6" Maximum="30" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <TextBlock x:Name="SmoothValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
+                        </Grid>
+
+                        <CheckBox x:Name="InvertWheelCheck"
+                                  Margin="0,2,0,8"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="反转鼠标滚轮滚动方向"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
+                        <CheckBox x:Name="WrapScrollCheck"
+                                  Margin="0,0,0,8"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="首尾循环滚动（无限转盘）"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
+                        <CheckBox x:Name="MiddleCloseCheck"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="鼠标中键点击卡片直接关闭对应窗口"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- 底部操作栏 -->
+        <Border Grid.Row="2"
+                Background="#FFFFFFFF"
+                BorderBrush="#FFE5E9F0"
+                BorderThickness="0,1,0,0"
+                Padding="18,12">
+            <Grid>
+                <Button Content="恢复默认"
+                        Width="88"
+                        Height="32"
+                        HorizontalAlignment="Left"
+                        Background="#FFF3F4F6"
+                        BorderBrush="#FFD1D5DB"
+                        Foreground="#FF374151"
+                        Click="ResetButton_Click" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="立即预览效果"
+                            Width="104"
+                            Height="32"
+                            Margin="0,0,10,0"
+                            Background="#FFEFF6FF"
+                            BorderBrush="#FFBFDBFE"
+                            Foreground="#FF1D4ED8"
+                            FontWeight="SemiBold"
+                            Click="PreviewButton_Click" />
+                    <Button Content="完成"
+                            Width="80"
+                            Height="32"
+                            Background="#FF2563EB"
+                            BorderBrush="#FF2563EB"
+                            Foreground="#FFFFFFFF"
+                            FontWeight="SemiBold"
+                            Click="CloseButton_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

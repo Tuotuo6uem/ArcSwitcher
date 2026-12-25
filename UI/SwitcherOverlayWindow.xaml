@@ -1,0 +1,46 @@
+<Window x:Class="ArcSwitcher.UI.SwitcherOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        Background="#FF10131A"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        ShowActivated="False"
+        Focusable="False">
+    <Grid x:Name="RootGrid"
+          Background="Transparent"
+          MouseLeftButtonDown="RootGrid_MouseLeftButtonDown">
+        <!-- 预烘焙高斯模糊的全屏背景图（零实时 Shader 重算开销，满帧硬件加速） -->
+        <Image x:Name="BlurredBackgroundImage"
+               Stretch="Fill"
+               RenderOptions.BitmapScalingMode="Linear"
+               IsHitTestVisible="False" />
+
+        <!-- 极轻的柔化层 -->
+        <Rectangle x:Name="BackdropTint" Fill="#0E000000" IsHitTestVisible="False" />
+
+        <!-- 弧形卡片画布 -->
+        <Canvas x:Name="CardsCanvas"
+                ClipToBounds="True" />
+
+        <!-- 左下角极简操作提示 -->
+        <Border x:Name="HintBorder"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Margin="28,0,0,24"
+                Padding="14,7"
+                CornerRadius="16"
+                Background="#CCFFFFFF"
+                BorderBrush="#EEFFFFFF"
+                BorderThickness="1"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="HintText"
+                       Foreground="#FF262B36"
+                       FontSize="12"
+                       FontWeight="Medium"
+                       Text="滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  中键关闭窗口  ·  Esc 取消" />
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,117 @@
+using System.Text.Json.Serialization;
+
+namespace ArcSwitcher.Core;
+
+public enum SwitcherThemeMode
+{
+    Light,
+    Dark,
+    System
+}
+
+public enum ArcSide
+{
+    Right,
+    Left,
+    Top,
+    Bottom
+}
+
+public enum TitleBarVisibilityMode
+{
+    Always,
+    FocusedOnly,
+    Hidden
+}
+
+/// <summary>
+/// 集中管理所有可自定义的弧形布局、视觉外观与交互手感配置。
+/// </summary>
+public sealed class ArcLayoutConfig
+{
+    // --- 快捷/通用 ---
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public SwitcherThemeMode Theme { get; set; } = SwitcherThemeMode.Light;
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public ArcSide Side { get; set; } = ArcSide.Right;
+
+    // --- 圆弧与卡片布局 ---
+    /// <summary>右侧圆弧基准水平位置（0.618 为黄金比例，左侧模式会自动镜像）。</summary>
+    public double ArcAnchorXRatio { get; set; } = 0.618;
+
+    /// <summary>虚拟大圆半径（相对于屏幕高度的比例）。越小越弯。</summary>
+    public double ArcRadiusHeightRatio { get; set; } = 0.54;
+
+    /// <summary>相邻两张卡片沿圆弧的角度间隔（度）。</summary>
+    public double AngleStepDegrees { get; set; } = 13.5;
+
+    /// <summary>焦点卡片向左（或右侧模式向右）推出的距离（相对于屏幕宽度比例）。</summary>
+    public double PopoutDistanceWidthRatio { get; set; } = 0.165;
+
+    /// <summary>整体卡片尺寸倍率（基于 320x212）。</summary>
+    public double CardSizeScale { get; set; } = 1.0;
+
+    public double BaseCardWidth { get; set; } = 320.0;
+    public double BaseCardHeight { get; set; } = 212.0;
+
+    /// <summary>焦点推出卡片的放大倍率。</summary>
+    public double FocusScale { get; set; } = 1.12;
+
+    public double NeighborBaseScale { get; set; } = 0.94;
+    public double MinEdgeScale { get; set; } = 0.72;
+    public double PopoutSigma { get; set; } = 0.48;
+
+    // --- 视觉细节 ---
+    /// <summary>背景高斯模糊强度（0 为不模糊，默认 5）。</summary>
+    public int FastBlurRadius { get; set; } = 5;
+
+    /// <summary>是否使用半透明空框补全圆弧。</summary>
+    public bool ShowPlaceholderFrames { get; set; } = true;
+
+    /// <summary>半透明空框的相对不透明度（0.15 ~ 1.0）。</summary>
+    public double PlaceholderOpacity { get; set; } = 0.72;
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public TitleBarVisibilityMode TitleBarMode { get; set; } = TitleBarVisibilityMode.Always;
+
+    /// <summary>是否显示左下角操作提示条。</summary>
+    public bool ShowHintBar { get; set; } = true;
+
+    // --- 滚动与交互 ---
+    /// <summary>动画跟手度 / 阻尼速度（越大越干脆，越小越柔和）。</summary>
+    public double SmoothLambda { get; set; } = 18.0;
+
+    /// <summary>是否反转鼠标滚轮方向。</summary>
+    public bool InvertWheelDirection { get; set; } = false;
+
+    /// <summary>是否首尾循环滚动。</summary>
+    public bool WrapAroundScroll { get; set; } = false;
+
+    /// <summary>是否允许鼠标中键点击卡片关闭窗口。</summary>
+    public bool MiddleClickCloseWindow { get; set; } = true;
+
+    public int MaxVisibleSideCards { get; set; } = 6;
+
+    public void ResetToDefaults()
+    {
+        var def = new ArcLayoutConfig();
+        Theme = def.Theme;
+        Side = def.Side;
+        ArcAnchorXRatio = def.ArcAnchorXRatio;
+        ArcRadiusHeightRatio = def.ArcRadiusHeightRatio;
+        AngleStepDegrees = def.AngleStepDegrees;
+        PopoutDistanceWidthRatio = def.PopoutDistanceWidthRatio;
+        CardSizeScale = def.CardSizeScale;
+        FocusScale = def.FocusScale;
+        FastBlurRadius = def.FastBlurRadius;
+        ShowPlaceholderFrames = def.ShowPlaceholderFrames;
+        PlaceholderOpacity = def.PlaceholderOpacity;
+        TitleBarMode = def.TitleBarMode;
+        ShowHintBar = def.ShowHintBar;
+        SmoothLambda = def.SmoothLambda;
+        InvertWheelDirection = def.InvertWheelDirection;
+        WrapAroundScroll = def.WrapAroundScroll;
+        MiddleClickCloseWindow = def.MiddleClickCloseWindow;
+    }
+}
