@@ -18,6 +18,11 @@ public partial class App : System.Windows.Application
     private WindowEnumerator? _enumerator;
     private WinForms.NotifyIcon? _trayIcon;
     private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _showSettingsEvent;
+    private RegisteredWaitHandle? _showSettingsWaitHandle;
+
+    private const string SingleInstanceMutexName = "ArcSwitcher_SingleInstance_Mutex";
+    private const string ShowSettingsEventName = "ArcSwitcher_ShowSettings_Event";
 
     // Tray menu items synced with settings
     private WinForms.ToolStripMenuItem? _pauseItem;
@@ -39,12 +44,32 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(true, "ArcSwitcher_SingleInstance_Mutex", out bool createdNew);
+        _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
+            // Signal the already-running instance to open the settings window.
+            try
+            {
+                using var wakeEvent = EventWaitHandle.OpenExisting(ShowSettingsEventName);
+                wakeEvent.Set();
+            }
+            catch
+            {
+                // Ignore if the existing instance is still initializing or shutting down.
+            }
             Shutdown();
             return;
         }
+
+        _showSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSettingsEventName);
+        _showSettingsWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+            _showSettingsEvent,
+            (_, _) => OpenSettingsWindow(),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
+
+        bool isSilentStart = e.Args.Any(a => string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase));
 
         _config = ConfigManager.Load();
         _enumerator = new WindowEnumerator();
@@ -97,7 +122,7 @@ public partial class App : System.Windows.Application
 
         _hookManager.Install();
         SetupBackgroundPreviewCaching();
-        SetupTrayIcon();
+        SetupTrayIcon(showStartupBalloon: !isSilentStart);
 
         AppDomain.CurrentDomain.UnhandledException += (_, _) => Cleanup();
         DispatcherUnhandledException += (_, args) =>
@@ -172,7 +197,7 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void SetupTrayIcon()
+    private void SetupTrayIcon(bool showStartupBalloon)
     {
         var menu = new WinForms.ContextMenuStrip();
 
@@ -256,6 +281,15 @@ public partial class App : System.Windows.Application
         _trayIcon.DoubleClick += (_, _) => OpenSettingsWindow();
 
         SyncTrayMenuChecks();
+
+        if (showStartupBalloon)
+        {
+            _trayIcon.ShowBalloonTip(
+                3000,
+                "ArcSwitcher 已在后台运行",
+                "按下 Alt + Tab 体验弧形任务切换器，再次双击程序或托盘图标可打开设置。",
+                WinForms.ToolTipIcon.Info);
+        }
     }
 
     private void SetTheme(SwitcherThemeMode theme)
@@ -306,7 +340,10 @@ public partial class App : System.Windows.Application
             if (_settingsWindow != null && _settingsWindow.IsLoaded)
             {
                 _settingsWindow.LoadFromConfig();
+                _settingsWindow.WindowState = WindowState.Normal;
+                _settingsWindow.Topmost = true;
                 _settingsWindow.Activate();
+                _settingsWindow.Topmost = false;
                 return;
             }
 
@@ -374,6 +411,12 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+
+        _showSettingsWaitHandle?.Unregister(null);
+        _showSettingsWaitHandle = null;
+
+        _showSettingsEvent?.Dispose();
+        _showSettingsEvent = null;
 
         _singleInstanceMutex?.Dispose();
         _singleInstanceMutex = null;

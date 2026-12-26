@@ -37,7 +37,7 @@ public static class StartupManager
                 }
                 if (!string.IsNullOrWhiteSpace(exePath))
                 {
-                    key.SetValue(AppValueName, $"\"{exePath}\"");
+                    key.SetValue(AppValueName, $"\"{exePath}\" --silent");
                 }
             }
             else
