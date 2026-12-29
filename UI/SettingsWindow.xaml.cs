@@ -38,6 +38,7 @@ public partial class SettingsWindow : Window
             FocusScaleSlider.Value = _config.FocusScale;
 
             SelectComboByTag(ThemeCombo, _config.Theme.ToString());
+            SelectComboByTag(PreviewModeCombo, _config.PreviewMode.ToString());
             SelectComboByTag(TitleBarCombo, _config.TitleBarMode.ToString());
             BlurSlider.Value = _config.FastBlurRadius;
             PlaceholderCheck.IsChecked = _config.ShowPlaceholderFrames;
@@ -79,6 +80,12 @@ public partial class SettingsWindow : Window
             Enum.TryParse<SwitcherThemeMode>(themeItem.Tag?.ToString(), out var theme))
         {
             _config.Theme = theme;
+        }
+
+        if (PreviewModeCombo.SelectedItem is ComboBoxItem previewItem &&
+            Enum.TryParse<WindowPreviewMode>(previewItem.Tag?.ToString(), out var previewMode))
+        {
+            _config.PreviewMode = previewMode;
         }
 
         if (TitleBarCombo.SelectedItem is ComboBoxItem titleItem &&

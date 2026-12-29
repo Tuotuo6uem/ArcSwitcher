@@ -8,6 +8,7 @@ public sealed class InputHookManager : IDisposable
 {
     private IntPtr _keyboardHook = IntPtr.Zero;
     private IntPtr _mouseHook = IntPtr.Zero;
+    private IntPtr _moduleHandle = IntPtr.Zero;
 
     // Keep delegate references alive to prevent GC collection while hooks are active.
     private readonly Win32.LowLevelProc _keyboardProc;
@@ -25,7 +26,14 @@ public sealed class InputHookManager : IDisposable
     public bool IsPaused
     {
         get => _isPaused;
-        set => _isPaused = value;
+        set
+        {
+            _isPaused = value;
+            if (value)
+            {
+                SetMouseHookEnabled(false);
+            }
+        }
     }
 
     public event Action<bool>? AltTabTriggered;
@@ -44,27 +52,70 @@ public sealed class InputHookManager : IDisposable
     {
         if (_keyboardHook != IntPtr.Zero) return;
 
-        using var curProcess = Process.GetCurrentProcess();
-        using var curModule = curProcess.MainModule;
-        IntPtr moduleHandle = Win32.GetModuleHandle(curModule?.ModuleName);
-
-        _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, moduleHandle, 0);
-        _mouseHook = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, _mouseProc, moduleHandle, 0);
+        EnsureModuleHandle();
+        _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, _moduleHandle, 0);
     }
 
-    public void Uninstall()
+    /// <summary>
+    /// Re-installs the keyboard hook cleanly (useful after boot load settles to ensure Windows did not drop it).
+    /// Must be called on the UI message-pump thread.
+    /// </summary>
+    public void RefreshKeyboardHook()
     {
+        if (_isSwitcherActive) return;
+
         if (_keyboardHook != IntPtr.Zero)
         {
             Win32.UnhookWindowsHookEx(_keyboardHook);
             _keyboardHook = IntPtr.Zero;
         }
 
-        if (_mouseHook != IntPtr.Zero)
+        EnsureModuleHandle();
+        _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, _moduleHandle, 0);
+    }
+
+    /// <summary>
+    /// Installs or removes WH_MOUSE_LL on demand so normal mouse movement has zero hook overhead
+    /// and cannot trigger LowLevelHooksTimeout during heavy system load.
+    /// Must be called on the UI message-pump thread.
+    /// </summary>
+    public void SetMouseHookEnabled(bool enabled)
+    {
+        if (enabled)
         {
-            Win32.UnhookWindowsHookEx(_mouseHook);
-            _mouseHook = IntPtr.Zero;
+            if (_mouseHook == IntPtr.Zero)
+            {
+                EnsureModuleHandle();
+                _mouseHook = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, _mouseProc, _moduleHandle, 0);
+            }
         }
+        else
+        {
+            if (_mouseHook != IntPtr.Zero)
+            {
+                Win32.UnhookWindowsHookEx(_mouseHook);
+                _mouseHook = IntPtr.Zero;
+            }
+        }
+    }
+
+    public void Uninstall()
+    {
+        SetMouseHookEnabled(false);
+
+        if (_keyboardHook != IntPtr.Zero)
+        {
+            Win32.UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = IntPtr.Zero;
+        }
+    }
+
+    private void EnsureModuleHandle()
+    {
+        if (_moduleHandle != IntPtr.Zero) return;
+        using var curProcess = Process.GetCurrentProcess();
+        using var curModule = curProcess.MainModule;
+        _moduleHandle = Win32.GetModuleHandle(curModule?.ModuleName);
     }
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -123,7 +174,6 @@ public sealed class InputHookManager : IDisposable
                 {
                     _isSwitcherActive = false;
                     AltReleased?.Invoke();
-                    // Allow Alt key-up to pass through so the OS never thinks Alt is stuck.
                 }
             }
         }

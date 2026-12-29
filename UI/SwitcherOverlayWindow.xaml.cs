@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using ArcSwitcher.Core;
 using ArcSwitcher.Native;
 using Brush = System.Windows.Media.Brush;
@@ -35,6 +36,8 @@ public partial class SwitcherOverlayWindow : Window
 
     private readonly WindowEnumerator _enumerator;
     private readonly ArcLayoutConfig _config;
+    private readonly WgcCaptureManager _wgcManager = new();
+    private readonly Dictionary<IntPtr, (WgcWindowStream Stream, WindowCardControl Card)> _liveStreams = new();
     private readonly List<WindowCardControl> _allSlots = new();
     private readonly List<WindowCardControl> _realCards = new();
 
@@ -42,6 +45,7 @@ public partial class SwitcherOverlayWindow : Window
     private int _sessionId;
     private bool _isOpen;
     private bool _isDarkTheme;
+    private int _targetCaptureWidth = 1280;
 
     private double _currentPosition;
     private double _targetPosition;
@@ -50,8 +54,10 @@ public partial class SwitcherOverlayWindow : Window
     private double _cardWidth;
     private double _cardHeight;
     private long _lastRenderTick;
+    private uint _taskbarCreatedMsg;
 
     public event Action? SessionClosed;
+    public event Action? TaskbarRecreated;
 
     public bool IsSessionOpen => _isOpen;
     public IntPtr NativeHandle => _hwnd;
@@ -67,7 +73,19 @@ public partial class SwitcherOverlayWindow : Window
             _hwnd = new WindowInteropHelper(this).Handle;
             long exStyle = Win32.GetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE).ToInt64();
             Win32.SetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE, new IntPtr(exStyle | Win32.WS_EX_TOOLWINDOW));
+
+            _taskbarCreatedMsg = Win32.RegisterWindowMessage("TaskbarCreated");
+            HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         };
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            TaskbarRecreated?.Invoke();
+        }
+        return IntPtr.Zero;
     }
 
     public bool OpenSession(bool reverseDirection)
@@ -94,6 +112,10 @@ public partial class SwitcherOverlayWindow : Window
         double scaleFactor = Math.Clamp(Height / 1080.0, 0.72, 1.45) * Math.Clamp(_config.CardSizeScale, 0.65, 1.5);
         _cardWidth = _config.BaseCardWidth * scaleFactor;
         _cardHeight = _config.BaseCardHeight * scaleFactor;
+        _targetCaptureWidth = Math.Clamp(
+            (int)(screen.Bounds.Width * 0.58 * Math.Max(1.0, _config.CardSizeScale)),
+            1024,
+            1920);
 
         BuildCardSlots(windows);
 
@@ -115,6 +137,9 @@ public partial class SwitcherOverlayWindow : Window
         Show();
         Topmost = true;
 
+        SyncLiveStreams();
+
+        int captureWidth = _targetCaptureWidth;
         var snapshotTargets = windows.Select((w, idx) => (w.Handle, idx)).ToList();
         _ = Task.Run(() =>
         {
@@ -124,14 +149,14 @@ public partial class SwitcherOverlayWindow : Window
                 entry =>
                 {
                     if (_sessionId != currentSession) return;
-                    var preview = _enumerator.CaptureWindowPreview(entry.Handle);
+                    var preview = _enumerator.CaptureWindowPreview(entry.Handle, captureWidth);
                     if (preview == null || _sessionId != currentSession) return;
 
                     Dispatcher.BeginInvoke(() =>
                     {
                         if (_sessionId != currentSession) return;
                         var targetCard = _realCards.FirstOrDefault(c => c.WindowItem?.Handle == entry.Handle);
-                        targetCard?.SetPreview(preview);
+                        targetCard?.SetPreview(preview, isLiveStream: false);
                     });
                 });
         });
@@ -206,6 +231,7 @@ public partial class SwitcherOverlayWindow : Window
     {
         if (!_isOpen || card.WindowItem == null) return;
 
+        StopLiveStreamForHandle(card.WindowItem.Handle, cacheSnapshot: false);
         Win32.PostMessage(card.WindowItem.Handle, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
 
         int removedIndex = _realCards.IndexOf(card);
@@ -243,6 +269,7 @@ public partial class SwitcherOverlayWindow : Window
         }
 
         UpdateCardLayouts();
+        SyncLiveStreams();
     }
 
     public void StepSelection(int delta)
@@ -260,6 +287,8 @@ public partial class SwitcherOverlayWindow : Window
             if (next < 0) next = _realCards.Count - 1;
             _targetPosition = next;
         }
+
+        SyncLiveStreams();
     }
 
     public void OnMouseWheel(int wheelDelta)
@@ -269,6 +298,7 @@ public partial class SwitcherOverlayWindow : Window
         int effectiveDelta = _config.InvertWheelDirection ? -wheelDelta : wheelDelta;
         _wheelAccumulator += effectiveDelta;
         const double stepThreshold = 100.0;
+        bool stepped = false;
 
         while (Math.Abs(_wheelAccumulator) >= stepThreshold)
         {
@@ -279,6 +309,12 @@ public partial class SwitcherOverlayWindow : Window
             _targetPosition = _config.WrapAroundScroll
                 ? next
                 : Math.Clamp(next, 0, _realCards.Count - 1);
+            stepped = true;
+        }
+
+        if (stepped)
+        {
+            SyncLiveStreams();
         }
     }
 
@@ -324,12 +360,126 @@ public partial class SwitcherOverlayWindow : Window
         _isOpen = false;
         _sessionId++;
         CompositionTarget.Rendering -= OnCompositionRendering;
+        StopAllLiveStreams(cacheSnapshots: true);
         Hide();
         BlurredBackgroundImage.Source = null;
         CardsCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
         SessionClosed?.Invoke();
+    }
+
+    public void DisposeResources()
+    {
+        StopAllLiveStreams(cacheSnapshots: false);
+        _wgcManager.Dispose();
+    }
+
+    private void SyncLiveStreams()
+    {
+        if (!_isOpen || _realCards.Count == 0 ||
+            _config.PreviewMode == WindowPreviewMode.StaticHdSnapshot ||
+            !_wgcManager.IsAvailable)
+        {
+            StopAllLiveStreams(cacheSnapshots: true);
+            return;
+        }
+
+        var desiredHandles = new HashSet<IntPtr>();
+        int count = _realCards.Count;
+        int roundedTarget = (int)Math.Round(_targetPosition);
+        int focusedIdx = _config.WrapAroundScroll
+            ? ((roundedTarget % count) + count) % count
+            : Math.Clamp(roundedTarget, 0, count - 1);
+
+        if (_config.PreviewMode == WindowPreviewMode.LiveFocusedOnly)
+        {
+            var focusedCard = _realCards[focusedIdx];
+            if (focusedCard.WindowItem is { IsMinimized: false } item && item.Handle != IntPtr.Zero)
+            {
+                desiredHandles.Add(item.Handle);
+            }
+        }
+        else if (_config.PreviewMode == WindowPreviewMode.LiveAllVisible)
+        {
+            bool seamlessWrap = _config.WrapAroundScroll && count >= 3;
+            for (int i = 0; i < count; i++)
+            {
+                var card = _realCards[i];
+                if (card.WindowItem is not { IsMinimized: false } item || item.Handle == IntPtr.Zero)
+                    continue;
+
+                double delta = card.SlotIndex - _targetPosition;
+                if (seamlessWrap)
+                {
+                    delta = ((delta % count) + count) % count;
+                    if (delta > count * 0.5) delta -= count;
+                }
+
+                if (Math.Abs(delta) <= _config.MaxVisibleSideCards + 0.5)
+                {
+                    desiredHandles.Add(item.Handle);
+                }
+            }
+        }
+
+        // Stop streams no longer needed, preserving their latest crisp frame.
+        var toStop = _liveStreams.Keys.Where(h => !desiredHandles.Contains(h)).ToList();
+        foreach (var h in toStop)
+        {
+            StopLiveStreamForHandle(h, cacheSnapshot: true);
+        }
+
+        // Start streams for newly desired cards.
+        int frameIntervalMs = _config.PreviewMode == WindowPreviewMode.LiveFocusedOnly ? 16 : 33;
+        foreach (var h in desiredHandles)
+        {
+            if (_liveStreams.ContainsKey(h)) continue;
+            var card = _realCards.FirstOrDefault(c => c.WindowItem?.Handle == h);
+            if (card == null) continue;
+
+            int capturedSession = _sessionId;
+            var stream = _wgcManager.TryStartWindowStream(
+                h,
+                _targetCaptureWidth,
+                frameIntervalMs,
+                Dispatcher,
+                wb =>
+                {
+                    if (!_isOpen || _sessionId != capturedSession) return;
+                    card.SetPreview(wb, isLiveStream: true);
+                });
+
+            if (stream != null)
+            {
+                _liveStreams[h] = (stream, card);
+            }
+        }
+    }
+
+    private void StopLiveStreamForHandle(IntPtr hwnd, bool cacheSnapshot)
+    {
+        if (!_liveStreams.TryGetValue(hwnd, out var entry)) return;
+        _liveStreams.Remove(hwnd);
+
+        BitmapSource? frozen = cacheSnapshot ? entry.Stream.CaptureFrozenSnapshot() : null;
+        entry.Stream.Dispose();
+
+        if (frozen != null)
+        {
+            entry.Card.FreezeCurrentLiveFrame(frozen);
+            _enumerator.UpdateCachedPreview(hwnd, frozen);
+        }
+    }
+
+    private void StopAllLiveStreams(bool cacheSnapshots)
+    {
+        if (_liveStreams.Count == 0) return;
+        var keys = _liveStreams.Keys.ToList();
+        foreach (var h in keys)
+        {
+            StopLiveStreamForHandle(h, cacheSnapshots);
+        }
     }
 
     private void OnCompositionRendering(object? sender, EventArgs e)

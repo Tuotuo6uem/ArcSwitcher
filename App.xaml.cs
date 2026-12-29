@@ -34,6 +34,7 @@ public partial class App : System.Windows.Application
     private WinForms.ToolStripMenuItem? _sideTopItem;
     private WinForms.ToolStripMenuItem? _sideBottomItem;
     private WinForms.ToolStripMenuItem? _autoStartItem;
+    private bool _isSyncingAutoStartCheck;
 
     private IntPtr _fgEventHook = IntPtr.Zero;
     private IntPtr _minEventHook = IntPtr.Zero;
@@ -84,7 +85,13 @@ public partial class App : System.Windows.Application
             if (_hookManager != null)
             {
                 _hookManager.IsSwitcherActive = false;
+                _hookManager.SetMouseHookEnabled(false);
             }
+        };
+
+        _overlayWindow.TaskbarRecreated += () =>
+        {
+            Dispatcher.BeginInvoke(RefreshTrayIconVisibility);
         };
 
         _hookManager.AltTabTriggered += reverse =>
@@ -93,9 +100,14 @@ public partial class App : System.Windows.Application
             {
                 if (_overlayWindow == null || _hookManager == null) return;
                 bool opened = _overlayWindow.OpenSession(reverse);
-                if (!opened)
+                if (opened)
+                {
+                    _hookManager.SetMouseHookEnabled(true);
+                }
+                else
                 {
                     _hookManager.IsSwitcherActive = false;
+                    _hookManager.SetMouseHookEnabled(false);
                 }
             });
         };
@@ -122,7 +134,15 @@ public partial class App : System.Windows.Application
 
         _hookManager.Install();
         SetupBackgroundPreviewCaching();
+        _ = Task.Run(StartupManager.SyncStartupRegistrationIfEnabled);
         SetupTrayIcon(showStartupBalloon: !isSilentStart);
+
+        if (isSilentStart)
+        {
+            // After boot load settles, refresh the keyboard hook and tray icon visibility once
+            // so heavy logon CPU/disk spikes or delayed taskbar startup never leave us unresponsive.
+            _ = PostBootStabilizeAsync();
+        }
 
         AppDomain.CurrentDomain.UnhandledException += (_, _) => Cleanup();
         DispatcherUnhandledException += (_, args) =>
@@ -264,7 +284,17 @@ public partial class App : System.Windows.Application
         };
         _autoStartItem.CheckedChanged += (_, _) =>
         {
-            StartupManager.SetAutoStart(_autoStartItem.Checked);
+            if (_isSyncingAutoStartCheck) return;
+            _isSyncingAutoStartCheck = true;
+            try
+            {
+                StartupManager.SetAutoStart(_autoStartItem.Checked);
+                _autoStartItem.Checked = StartupManager.IsAutoStartEnabled();
+            }
+            finally
+            {
+                _isSyncingAutoStartCheck = false;
+            }
         };
         menu.Items.Add(_autoStartItem);
 
@@ -326,11 +356,45 @@ public partial class App : System.Windows.Application
         {
             if (_overlayWindow == null || _hookManager == null) return;
             _hookManager.IsSwitcherActive = true;
-            if (!_overlayWindow.OpenSession(false))
+            if (_overlayWindow.OpenSession(false))
+            {
+                _hookManager.SetMouseHookEnabled(true);
+            }
+            else
             {
                 _hookManager.IsSwitcherActive = false;
+                _hookManager.SetMouseHookEnabled(false);
             }
         });
+    }
+
+    private async Task PostBootStabilizeAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        await Dispatcher.InvokeAsync(() =>
+        {
+            _hookManager?.RefreshKeyboardHook();
+            RefreshTrayIconVisibility();
+            if (_autoStartItem != null)
+            {
+                _isSyncingAutoStartCheck = true;
+                try
+                {
+                    _autoStartItem.Checked = StartupManager.IsAutoStartEnabled();
+                }
+                finally
+                {
+                    _isSyncingAutoStartCheck = false;
+                }
+            }
+        });
+    }
+
+    private void RefreshTrayIconVisibility()
+    {
+        if (_trayIcon == null) return;
+        _trayIcon.Visible = false;
+        _trayIcon.Visible = true;
     }
 
     private void OpenSettingsWindow()
@@ -404,6 +468,8 @@ public partial class App : System.Windows.Application
 
         _hookManager?.Dispose();
         _hookManager = null;
+
+        _overlayWindow?.DisposeResources();
 
         if (_trayIcon != null)
         {

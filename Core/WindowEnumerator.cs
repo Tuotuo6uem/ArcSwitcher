@@ -79,7 +79,13 @@ public sealed class WindowEnumerator
         return results;
     }
 
-    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 480)
+    public void UpdateCachedPreview(IntPtr hwnd, BitmapSource? preview)
+    {
+        if (hwnd == IntPtr.Zero || preview == null) return;
+        _previewCache[hwnd] = preview;
+    }
+
+    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 1280)
     {
         if (!Win32.IsWindow(hwnd))
         {
@@ -141,8 +147,10 @@ public sealed class WindowEnumerator
             using var resized = new Bitmap(dstWidth, dstHeight, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(resized))
             {
-                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.CompositingQuality = CompositingQuality.HighSpeed;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
                 g.DrawImage(fullBmp, 0, 0, dstWidth, dstHeight);
             }
 

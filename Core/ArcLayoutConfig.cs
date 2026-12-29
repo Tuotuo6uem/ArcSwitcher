@@ -24,6 +24,13 @@ public enum TitleBarVisibilityMode
     Hidden
 }
 
+public enum WindowPreviewMode
+{
+    LiveFocusedOnly,
+    LiveAllVisible,
+    StaticHdSnapshot
+}
+
 /// <summary>
 /// 集中管理所有可自定义的弧形布局、视觉外观与交互手感配置。
 /// </summary>
@@ -75,6 +82,9 @@ public sealed class ArcLayoutConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public TitleBarVisibilityMode TitleBarMode { get; set; } = TitleBarVisibilityMode.Always;
 
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public WindowPreviewMode PreviewMode { get; set; } = WindowPreviewMode.LiveFocusedOnly;
+
     /// <summary>是否显示左下角操作提示条。</summary>
     public bool ShowHintBar { get; set; } = true;
 
@@ -108,6 +118,7 @@ public sealed class ArcLayoutConfig
         ShowPlaceholderFrames = def.ShowPlaceholderFrames;
         PlaceholderOpacity = def.PlaceholderOpacity;
         TitleBarMode = def.TitleBarMode;
+        PreviewMode = def.PreviewMode;
         ShowHintBar = def.ShowHintBar;
         SmoothLambda = def.SmoothLambda;
         InvertWheelDirection = def.InvertWheelDirection;

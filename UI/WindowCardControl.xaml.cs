@@ -46,10 +46,12 @@ public partial class WindowCardControl : UserControl
     public WindowItem? WindowItem { get; }
     public int SlotIndex { get; set; }
     public bool IsPlaceholder { get; }
+    public bool HasLiveFrame { get; private set; }
 
     private readonly bool _isDark;
     private readonly TitleBarVisibilityMode _titleBarMode;
     private readonly double _placeholderOpacity;
+    private bool _isHeaderVisible = true;
     private bool? _isFocusedVisual;
 
     public WindowCardControl(
@@ -104,11 +106,10 @@ public partial class WindowCardControl : UserControl
         IsHitTestVisible = false;
 
         ContentGrid.Visibility = Visibility.Collapsed;
+        ShadowLayer.Visibility = Visibility.Collapsed;
         OuterBorder.Background = isDark ? DarkPlaceholderBg : LightPlaceholderBg;
         OuterBorder.BorderBrush = isDark ? DarkPlaceholderBorder : LightPlaceholderBorder;
         OuterBorder.BorderThickness = new Thickness(1.2);
-        CardShadow.BlurRadius = 16;
-        CardShadow.Opacity = isDark ? 0.30 : 0.18;
     }
 
     public static WindowCardControl CreatePlaceholder(
@@ -119,9 +120,8 @@ public partial class WindowCardControl : UserControl
 
     private void ApplyRealTheme()
     {
+        ShadowLayer.Background = _isDark ? DarkPreviewBg : LightHeaderBg;
         OuterBorder.Background = _isDark ? DarkCardBg : LightCardBg;
-        HeaderBorder.Background = _isDark ? DarkHeaderBg : LightHeaderBg;
-        HeaderBorder.BorderBrush = _isDark ? DarkHeaderDivider : LightHeaderDivider;
         TitleText.Foreground = _isDark ? DarkTitleFg : LightTitleFg;
         PreviewContainer.Background = _isDark ? DarkPreviewBg : LightPreviewBg;
         PlaceholderLabel.Foreground = _isDark ? DarkSubFg : LightSubFg;
@@ -137,26 +137,91 @@ public partial class WindowCardControl : UserControl
             _ => true
         };
 
+        _isHeaderVisible = showHeader;
+
         if (showHeader)
         {
             HeaderRow.Height = new GridLength(34);
             HeaderBorder.Visibility = Visibility.Visible;
-            PreviewContainer.CornerRadius = new CornerRadius(0, 0, 12, 12);
+            PreviewContainer.Margin = new Thickness(6, 0, 6, 6);
+            PreviewContainer.CornerRadius = new CornerRadius(8, 8, 12, 12);
         }
         else
         {
             HeaderRow.Height = new GridLength(0);
             HeaderBorder.Visibility = Visibility.Collapsed;
+            PreviewContainer.Margin = new Thickness(6);
             PreviewContainer.CornerRadius = new CornerRadius(12);
         }
+
+        UpdatePreviewClip();
     }
 
-    public void SetPreview(ImageSource? preview)
+    private void PreviewContainer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdatePreviewClip();
+    }
+
+    private void UpdatePreviewClip()
+    {
+        double w = PreviewContainer.ActualWidth;
+        double h = PreviewContainer.ActualHeight;
+        if (w <= 4 || h <= 4) return;
+
+        double topR = _isHeaderVisible ? 8.0 : 12.0;
+        double bottomR = 12.0;
+        PreviewContainer.Clip = BuildRoundedRectGeometry(w, h, topR, bottomR);
+    }
+
+    private static Geometry BuildRoundedRectGeometry(double w, double h, double topR, double bottomR)
+    {
+        topR = Math.Min(topR, Math.Min(w, h) * 0.5);
+        bottomR = Math.Min(bottomR, Math.Min(w, h) * 0.5);
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(new System.Windows.Point(topR, 0), isFilled: true, isClosed: true);
+            ctx.LineTo(new System.Windows.Point(w - topR, 0), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new System.Windows.Point(w, topR), new System.Windows.Size(topR, topR), 0, false, SweepDirection.Clockwise, false, false);
+            ctx.LineTo(new System.Windows.Point(w, h - bottomR), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new System.Windows.Point(w - bottomR, h), new System.Windows.Size(bottomR, bottomR), 0, false, SweepDirection.Clockwise, false, false);
+            ctx.LineTo(new System.Windows.Point(bottomR, h), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new System.Windows.Point(0, h - bottomR), new System.Windows.Size(bottomR, bottomR), 0, false, SweepDirection.Clockwise, false, false);
+            ctx.LineTo(new System.Windows.Point(0, topR), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new System.Windows.Point(topR, 0), new System.Windows.Size(topR, topR), 0, false, SweepDirection.Clockwise, false, false);
+        }
+        geo.Freeze();
+        return geo;
+    }
+
+    public void SetPreview(ImageSource? preview, bool isLiveStream = false)
     {
         if (IsPlaceholder || preview == null) return;
-        PreviewImage.Source = preview;
+        if (!isLiveStream && HasLiveFrame) return;
+
+        if (isLiveStream)
+        {
+            HasLiveFrame = true;
+        }
+
+        if (!ReferenceEquals(PreviewImage.Source, preview))
+        {
+            PreviewImage.Source = preview;
+        }
         PreviewImage.Visibility = Visibility.Visible;
         PlaceholderPanel.Visibility = Visibility.Collapsed;
+    }
+
+    public void FreezeCurrentLiveFrame(ImageSource? frozenSnapshot)
+    {
+        HasLiveFrame = false;
+        if (frozenSnapshot != null)
+        {
+            PreviewImage.Source = frozenSnapshot;
+            PreviewImage.Visibility = Visibility.Visible;
+            PlaceholderPanel.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void UpdateVisualState(double x, double y, double scale, double opacity, double focusFactor, int zIndex)
