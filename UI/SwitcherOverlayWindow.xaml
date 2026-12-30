@@ -40,7 +40,7 @@
                        Foreground="#FF262B36"
                        FontSize="12"
                        FontWeight="Medium"
-                       Text="滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  中键关闭窗口  ·  Esc 取消" />
+                       Text="滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  悬停点 × 关闭窗口  ·  Esc 取消" />
         </Border>
     </Grid>
 </Window>

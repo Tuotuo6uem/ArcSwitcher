@@ -171,8 +171,8 @@ public partial class SwitcherOverlayWindow : Window
         HintBorder.Background = _isDarkTheme ? DarkHintBg : LightHintBg;
         HintBorder.BorderBrush = _isDarkTheme ? DarkHintBorder : LightHintBorder;
         HintText.Foreground = _isDarkTheme ? DarkHintFg : LightHintFg;
-        HintText.Text = _config.MiddleClickCloseWindow
-            ? "滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  中键关闭窗口  ·  Esc 取消"
+        HintText.Text = _config.ShowHoverCloseButton
+            ? "滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  悬停点 × 关闭窗口  ·  Esc 取消"
             : "滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  Esc 取消";
     }
 
@@ -196,7 +196,7 @@ public partial class SwitcherOverlayWindow : Window
         for (int i = 0; i < windows.Count; i++)
         {
             var card = new WindowCardControl(
-                windows[i], i, _cardWidth, _cardHeight, _isDarkTheme, _config.TitleBarMode);
+                windows[i], i, _cardWidth, _cardHeight, _isDarkTheme, _config.TitleBarMode, _config.ShowHoverCloseButton);
 
             card.MouseLeftButtonDown += (_, e) =>
             {
@@ -204,14 +204,7 @@ public partial class SwitcherOverlayWindow : Window
                 ConfirmAndActivate(card.SlotIndex);
             };
 
-            card.MouseDown += (_, e) =>
-            {
-                if (e.ChangedButton == MouseButton.Middle && _config.MiddleClickCloseWindow)
-                {
-                    e.Handled = true;
-                    CloseWindowCard(card);
-                }
-            };
+            card.CloseRequested += () => CloseWindowCard(card);
 
             _realCards.Add(card);
             _allSlots.Add(card);

@@ -284,10 +284,10 @@
                                   Checked="OnControlChanged"
                                   Unchecked="OnControlChanged" />
 
-                        <CheckBox x:Name="MiddleCloseCheck"
+                        <CheckBox x:Name="HoverCloseCheck"
                                   FontSize="12.5"
                                   Foreground="#FF333B4A"
-                                  Content="鼠标中键点击卡片直接关闭对应窗口"
+                                  Content="鼠标悬停卡片时显示右上角关闭按钮（×）"
                                   Checked="OnControlChanged"
                                   Unchecked="OnControlChanged" />
                     </StackPanel>

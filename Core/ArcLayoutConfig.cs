@@ -98,8 +98,8 @@ public sealed class ArcLayoutConfig
     /// <summary>是否首尾循环滚动。</summary>
     public bool WrapAroundScroll { get; set; } = false;
 
-    /// <summary>是否允许鼠标中键点击卡片关闭窗口。</summary>
-    public bool MiddleClickCloseWindow { get; set; } = true;
+    /// <summary>是否在鼠标悬停卡片时显示右上角关闭按钮（×）。</summary>
+    public bool ShowHoverCloseButton { get; set; } = true;
 
     public int MaxVisibleSideCards { get; set; } = 6;
 
@@ -123,6 +123,6 @@ public sealed class ArcLayoutConfig
         SmoothLambda = def.SmoothLambda;
         InvertWheelDirection = def.InvertWheelDirection;
         WrapAroundScroll = def.WrapAroundScroll;
-        MiddleClickCloseWindow = def.MiddleClickCloseWindow;
+        ShowHoverCloseButton = def.ShowHoverCloseButton;
     }
 }

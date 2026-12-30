@@ -49,7 +49,7 @@ public partial class SettingsWindow : Window
             SmoothSlider.Value = _config.SmoothLambda;
             InvertWheelCheck.IsChecked = _config.InvertWheelDirection;
             WrapScrollCheck.IsChecked = _config.WrapAroundScroll;
-            MiddleCloseCheck.IsChecked = _config.MiddleClickCloseWindow;
+            HoverCloseCheck.IsChecked = _config.ShowHoverCloseButton;
 
             UpdateValueLabels();
         }
@@ -103,7 +103,7 @@ public partial class SettingsWindow : Window
         _config.SmoothLambda = Math.Round(SmoothSlider.Value, 0);
         _config.InvertWheelDirection = InvertWheelCheck.IsChecked == true;
         _config.WrapAroundScroll = WrapScrollCheck.IsChecked == true;
-        _config.MiddleClickCloseWindow = MiddleCloseCheck.IsChecked == true;
+        _config.ShowHoverCloseButton = HoverCloseCheck.IsChecked == true;
 
         UpdateValueLabels();
         ConfigManager.Save(_config);

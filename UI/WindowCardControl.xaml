@@ -4,7 +4,95 @@
              Cursor="Hand"
              UseLayoutRounding="True"
              SnapsToDevicePixels="True"
+             MouseEnter="Card_MouseEnter"
+             MouseLeave="Card_MouseLeave"
              RenderTransformOrigin="0.5,0.5">
+    <UserControl.Resources>
+        <!-- 标题栏内嵌关闭按钮样式（原生 Windows 风格：悬停红底白叉） -->
+        <Style x:Key="HeaderCloseButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="6">
+                            <Path x:Name="CrossPath"
+                                  Data="M 0,0 L 8,8 M 8,0 L 0,8"
+                                  Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.5"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFE81123" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFC50F1F" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 无标题栏时的右上角悬浮关闭按钮样式 -->
+        <Style x:Key="CornerCloseButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="#D81F242D" />
+            <Setter Property="BorderBrush" Value="#88FFFFFF" />
+            <Setter Property="BorderThickness" Value="1.2" />
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBg"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="13">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.35" Color="#000000" />
+                            </Border.Effect>
+                            <Path x:Name="CrossPath"
+                                  Data="M 0,0 L 8,8 M 8,0 L 0,8"
+                                  Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.7"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFE81123" />
+                                <Setter TargetName="BtnBg" Property="BorderBrush" Value="#FFFFFFFF" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFC50F1F" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
     <UserControl.RenderTransform>
         <TransformGroup>
             <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
@@ -45,16 +133,17 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- 顶部图标与标题栏 -->
+                <!-- 顶部图标、标题栏与悬停关闭按钮 -->
                 <Border x:Name="HeaderBorder"
                         Grid.Row="0"
                         Background="Transparent"
                         CornerRadius="16,16,0,0"
-                        Padding="12,2,12,0">
+                        Padding="12,2,8,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
                         <Image x:Name="IconImage"
@@ -73,10 +162,22 @@
                                    FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis"
                                    TextWrapping="NoWrap" />
+
+                        <!-- 有标题栏时：悬停显示在标题栏最右侧 -->
+                        <Button x:Name="HeaderCloseButton"
+                                Grid.Column="2"
+                                Margin="6,0,0,0"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource HeaderCloseButtonStyle}"
+                                Foreground="#FF5A6270"
+                                ToolTip="关闭窗口"
+                                Visibility="Collapsed"
+                                PreviewMouseLeftButtonDown="CloseButton_PreviewMouseLeftButtonDown"
+                                Click="CloseButton_Click" />
                     </Grid>
                 </Border>
 
-                <!-- 窗口预览区域：内缩留边 + 矢量真圆角几何裁剪，彻底杜绝直角刺出外圆角 -->
+                <!-- 窗口预览区域：内缩留边 + 矢量真圆角几何裁剪 -->
                 <Border x:Name="PreviewContainer"
                         Grid.Row="1"
                         Margin="6,0,6,6"
@@ -109,6 +210,19 @@
                                Visibility="Collapsed" />
                     </Grid>
                 </Border>
+
+                <!-- 无标题栏时：悬停浮现在预览区右上角边缘 -->
+                <Button x:Name="CornerCloseButton"
+                        Grid.Row="0"
+                        Grid.RowSpan="2"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,12,12,0"
+                        Style="{StaticResource CornerCloseButtonStyle}"
+                        ToolTip="关闭窗口"
+                        Visibility="Collapsed"
+                        PreviewMouseLeftButtonDown="CloseButton_PreviewMouseLeftButtonDown"
+                        Click="CloseButton_Click" />
             </Grid>
         </Border>
     </Grid>

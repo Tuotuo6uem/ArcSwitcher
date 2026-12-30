@@ -48,12 +48,22 @@ public sealed class InputHookManager : IDisposable
         _mouseProc = MouseHookCallback;
     }
 
+    public IntPtr KeyboardHookHandle => _keyboardHook;
+    public int LastHookError { get; private set; }
+
     public void Install()
     {
         if (_keyboardHook != IntPtr.Zero) return;
 
         EnsureModuleHandle();
         _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, _moduleHandle, 0);
+        LastHookError = _keyboardHook == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        if (_keyboardHook == IntPtr.Zero && _moduleHandle != IntPtr.Zero)
+        {
+            // Fallback with NULL hMod (supported for WH_KEYBOARD_LL on Windows 7+).
+            _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, IntPtr.Zero, 0);
+            LastHookError = _keyboardHook == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        }
     }
 
     /// <summary>
@@ -72,6 +82,12 @@ public sealed class InputHookManager : IDisposable
 
         EnsureModuleHandle();
         _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, _moduleHandle, 0);
+        LastHookError = _keyboardHook == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        if (_keyboardHook == IntPtr.Zero && _moduleHandle != IntPtr.Zero)
+        {
+            _keyboardHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, _keyboardProc, IntPtr.Zero, 0);
+            LastHookError = _keyboardHook == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+        }
     }
 
     /// <summary>

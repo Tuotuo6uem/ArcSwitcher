@@ -19,6 +19,7 @@ public partial class WindowCardControl : UserControl
     private static readonly Brush LightTitleFg = FreezeBrush(Color.FromArgb(255, 31, 36, 45));
     private static readonly Brush LightPreviewBg = FreezeBrush(Color.FromArgb(255, 245, 247, 250));
     private static readonly Brush LightSubFg = FreezeBrush(Color.FromArgb(255, 107, 114, 128));
+    private static readonly Brush LightCloseFg = FreezeBrush(Color.FromArgb(255, 90, 98, 112));
     private static readonly Brush LightFocusedBorder = FreezeBrush(Color.FromArgb(255, 255, 255, 255));
     private static readonly Brush LightNormalBorder = FreezeBrush(Color.FromArgb(210, 255, 255, 255));
     private static readonly Brush LightPlaceholderBg = FreezeBrush(Color.FromArgb(95, 255, 255, 255));
@@ -31,6 +32,7 @@ public partial class WindowCardControl : UserControl
     private static readonly Brush DarkTitleFg = FreezeBrush(Color.FromArgb(255, 240, 244, 250));
     private static readonly Brush DarkPreviewBg = FreezeBrush(Color.FromArgb(255, 21, 24, 32));
     private static readonly Brush DarkSubFg = FreezeBrush(Color.FromArgb(160, 255, 255, 255));
+    private static readonly Brush DarkCloseFg = FreezeBrush(Color.FromArgb(215, 235, 240, 248));
     private static readonly Brush DarkFocusedBorder = FreezeBrush(Color.FromArgb(235, 255, 255, 255));
     private static readonly Brush DarkNormalBorder = FreezeBrush(Color.FromArgb(72, 255, 255, 255));
     private static readonly Brush DarkPlaceholderBg = FreezeBrush(Color.FromArgb(72, 28, 34, 46));
@@ -43,6 +45,8 @@ public partial class WindowCardControl : UserControl
         return b;
     }
 
+    public event Action? CloseRequested;
+
     public WindowItem? WindowItem { get; }
     public int SlotIndex { get; set; }
     public bool IsPlaceholder { get; }
@@ -50,8 +54,10 @@ public partial class WindowCardControl : UserControl
 
     private readonly bool _isDark;
     private readonly TitleBarVisibilityMode _titleBarMode;
+    private readonly bool _showHoverCloseButton;
     private readonly double _placeholderOpacity;
     private bool _isHeaderVisible = true;
+    private bool _isCardHovered;
     private bool? _isFocusedVisual;
 
     public WindowCardControl(
@@ -60,7 +66,8 @@ public partial class WindowCardControl : UserControl
         double width,
         double height,
         bool isDark,
-        TitleBarVisibilityMode titleBarMode)
+        TitleBarVisibilityMode titleBarMode,
+        bool showHoverCloseButton)
     {
         InitializeComponent();
 
@@ -69,6 +76,7 @@ public partial class WindowCardControl : UserControl
         IsPlaceholder = false;
         _isDark = isDark;
         _titleBarMode = titleBarMode;
+        _showHoverCloseButton = showHoverCloseButton;
         _placeholderOpacity = 1.0;
 
         Width = width;
@@ -97,6 +105,7 @@ public partial class WindowCardControl : UserControl
         IsPlaceholder = true;
         _isDark = isDark;
         _titleBarMode = TitleBarVisibilityMode.Hidden;
+        _showHoverCloseButton = false;
         _placeholderOpacity = placeholderOpacity;
 
         Width = width;
@@ -123,6 +132,7 @@ public partial class WindowCardControl : UserControl
         ShadowLayer.Background = _isDark ? DarkPreviewBg : LightHeaderBg;
         OuterBorder.Background = _isDark ? DarkCardBg : LightCardBg;
         TitleText.Foreground = _isDark ? DarkTitleFg : LightTitleFg;
+        HeaderCloseButton.Foreground = _isDark ? DarkCloseFg : LightCloseFg;
         PreviewContainer.Background = _isDark ? DarkPreviewBg : LightPreviewBg;
         PlaceholderLabel.Foreground = _isDark ? DarkSubFg : LightSubFg;
     }
@@ -155,6 +165,54 @@ public partial class WindowCardControl : UserControl
         }
 
         UpdatePreviewClip();
+        UpdateCloseButtonVisibility();
+    }
+
+    private void UpdateCloseButtonVisibility()
+    {
+        if (IsPlaceholder || !_showHoverCloseButton || !_isCardHovered)
+        {
+            HeaderCloseButton.Visibility = Visibility.Collapsed;
+            CornerCloseButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_isHeaderVisible)
+        {
+            HeaderCloseButton.Visibility = Visibility.Visible;
+            CornerCloseButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            HeaderCloseButton.Visibility = Visibility.Collapsed;
+            CornerCloseButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void Card_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (IsPlaceholder) return;
+        _isCardHovered = true;
+        UpdateCloseButtonVisibility();
+    }
+
+    private void Card_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (IsPlaceholder) return;
+        _isCardHovered = false;
+        UpdateCloseButtonVisibility();
+    }
+
+    private void CloseButton_PreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        // Prevent card click-to-switch from firing when clicking the close button.
+        e.Handled = true;
+        CloseRequested?.Invoke();
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
     }
 
     private void PreviewContainer_SizeChanged(object sender, SizeChangedEventArgs e)
