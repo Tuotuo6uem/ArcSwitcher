@@ -558,7 +558,9 @@ public sealed class WgcWindowStream : IDisposable
         lock (_d3dLock)
         {
             ReleaseStagingTextureNoLock();
+            _pixelBuffer = null;
         }
+        _writeableBitmap = null;
     }
 }
 

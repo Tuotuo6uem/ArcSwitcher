@@ -353,12 +353,14 @@ public partial class SwitcherOverlayWindow : Window
         _isOpen = false;
         _sessionId++;
         CompositionTarget.Rendering -= OnCompositionRendering;
-        StopAllLiveStreams(cacheSnapshots: true);
+        StopAllLiveStreams(cacheSnapshots: false);
         Hide();
         BlurredBackgroundImage.Source = null;
         CardsCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
+        _enumerator.PruneNonMinimizedPreviews();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
         SessionClosed?.Invoke();
     }
 

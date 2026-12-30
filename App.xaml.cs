@@ -36,10 +36,8 @@ public partial class App : System.Windows.Application
     private WinForms.ToolStripMenuItem? _autoStartItem;
     private bool _isSyncingAutoStartCheck;
 
-    private IntPtr _fgEventHook = IntPtr.Zero;
     private IntPtr _minEventHook = IntPtr.Zero;
     private Win32.WinEventDelegate? _winEventProc;
-    private DispatcherTimer? _previewCacheTimer;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -156,19 +154,9 @@ public partial class App : System.Windows.Application
     {
         if (_enumerator == null || _overlayWindow == null) return;
 
-        IntPtr ownHwnd = _overlayWindow.NativeHandle;
-        _ = Task.Run(() => _enumerator.WarmupVisiblePreviews(ownHwnd));
-
+        // Only listen for window minimization so idle background CPU stays at 0%.
+        // Non-minimized windows are captured on-demand / live via WGC when Alt+Tab is opened.
         _winEventProc = OnWinEvent;
-        _fgEventHook = Win32.SetWinEventHook(
-            Win32.EVENT_SYSTEM_FOREGROUND,
-            Win32.EVENT_SYSTEM_FOREGROUND,
-            IntPtr.Zero,
-            _winEventProc,
-            0,
-            0,
-            Win32.WINEVENT_OUTOFCONTEXT);
-
         _minEventHook = Win32.SetWinEventHook(
             Win32.EVENT_SYSTEM_MINIMIZESTART,
             Win32.EVENT_SYSTEM_MINIMIZESTART,
@@ -177,18 +165,6 @@ public partial class App : System.Windows.Application
             0,
             0,
             Win32.WINEVENT_OUTOFCONTEXT);
-
-        _previewCacheTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-        _previewCacheTimer.Tick += (_, _) =>
-        {
-            if (_overlayWindow?.IsSessionOpen == true || _enumerator == null) return;
-            IntPtr fg = Win32.GetForegroundWindow();
-            if (fg != IntPtr.Zero && fg != _overlayWindow?.NativeHandle)
-            {
-                _ = Task.Run(() => _enumerator.CaptureWindowPreview(fg));
-            }
-        };
-        _previewCacheTimer.Start();
     }
 
     private void OnWinEvent(
@@ -205,15 +181,8 @@ public partial class App : System.Windows.Application
 
         if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)
         {
-            _ = Task.Run(() => _enumerator.CaptureWindowPreview(hwnd));
-        }
-        else if (eventType == Win32.EVENT_SYSTEM_FOREGROUND)
-        {
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(250);
-                _enumerator.CaptureWindowPreview(hwnd);
-            });
+            // Capture a crisp snapshot right before the window minimizes so minimized cards stay sharp.
+            _ = Task.Run(() => _enumerator.CaptureWindowPreview(hwnd, maxWidth: 960));
         }
     }
 
@@ -452,14 +421,6 @@ public partial class App : System.Windows.Application
 
     private void Cleanup()
     {
-        _previewCacheTimer?.Stop();
-        _previewCacheTimer = null;
-
-        if (_fgEventHook != IntPtr.Zero)
-        {
-            Win32.UnhookWinEvent(_fgEventHook);
-            _fgEventHook = IntPtr.Zero;
-        }
         if (_minEventHook != IntPtr.Zero)
         {
             Win32.UnhookWinEvent(_minEventHook);

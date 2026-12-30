@@ -15,6 +15,7 @@ namespace ArcSwitcher.Core;
 
 public sealed class WindowEnumerator
 {
+    private const int MaxCachedPreviews = 12;
     private readonly ConcurrentDictionary<IntPtr, BitmapSource> _previewCache = new();
     private readonly ConcurrentDictionary<IntPtr, ImageSource> _iconCache = new();
 
@@ -83,9 +84,35 @@ public sealed class WindowEnumerator
     {
         if (hwnd == IntPtr.Zero || preview == null) return;
         _previewCache[hwnd] = preview;
+        TrimPreviewCacheIfNeeded();
     }
 
-    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 1280)
+    public void PruneNonMinimizedPreviews()
+    {
+        // Keep cached previews only for minimized or dead-cleaned windows when idle to keep RAM tiny.
+        foreach (var key in _previewCache.Keys)
+        {
+            if (!Win32.IsWindow(key) || !Win32.IsIconic(key))
+            {
+                _previewCache.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private void TrimPreviewCacheIfNeeded()
+    {
+        if (_previewCache.Count <= MaxCachedPreviews) return;
+        foreach (var key in _previewCache.Keys)
+        {
+            if (!Win32.IsWindow(key) || !Win32.IsIconic(key))
+            {
+                _previewCache.TryRemove(key, out _);
+                if (_previewCache.Count <= MaxCachedPreviews) break;
+            }
+        }
+    }
+
+    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 1024)
     {
         if (!Win32.IsWindow(hwnd))
         {
@@ -164,6 +191,7 @@ public sealed class WindowEnumerator
             if (bmpSource != null)
             {
                 _previewCache[hwnd] = bmpSource;
+                TrimPreviewCacheIfNeeded();
             }
             return bmpSource;
         }
