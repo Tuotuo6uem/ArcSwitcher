@@ -379,13 +379,12 @@ public partial class SwitcherOverlayWindow : Window
         _isOpen = false;
         _sessionId++;
         CompositionTarget.Rendering -= OnCompositionRendering;
-        StopAllLiveStreams(cacheSnapshots: false);
+        StopAllLiveStreams(cacheSnapshots: true);
         SetDwmAccent(Win32.AccentState.ACCENT_DISABLED, 0);
         Hide();
         CardsCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
-        _enumerator.PruneNonMinimizedPreviews();
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
         SessionClosed?.Invoke();
     }

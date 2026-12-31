@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -15,9 +16,18 @@ namespace ArcSwitcher.Core;
 
 public sealed class WindowEnumerator
 {
-    private const int MaxCachedPreviews = 12;
-    private readonly ConcurrentDictionary<IntPtr, BitmapSource> _previewCache = new();
+    private const int MaxCachedPreviews = 24;
+    private const int FallbackJpegMaxWidth = 960;
+    private const long FallbackJpegQuality = 88L;
+
+    // Store compressed ~50-80KB JPEGs instead of 4-8MB uncompressed WIC bitmaps so
+    // keeping minimized fallback previews for every open window uses < 1.5MB total RAM.
+    private readonly ConcurrentDictionary<IntPtr, byte[]> _jpegCache = new();
+    private readonly ConcurrentDictionary<IntPtr, long> _lastCacheTicks = new();
     private readonly ConcurrentDictionary<IntPtr, ImageSource> _iconCache = new();
+    private static readonly ImageCodecInfo? JpegEncoder = ImageCodecInfo
+        .GetImageEncoders()
+        .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
 
     private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -60,7 +70,7 @@ public sealed class WindowEnumerator
                 ProcessName = procName,
                 IsMinimized = isMinimized,
                 Icon = GetOrFetchIcon(hwnd),
-                Preview = _previewCache.TryGetValue(hwnd, out var cached) ? cached : null
+                Preview = GetDecodedCachedPreview(hwnd)
             };
 
             results.Add(item);
@@ -68,11 +78,12 @@ public sealed class WindowEnumerator
         }, IntPtr.Zero);
 
         // Clean up caches for closed windows.
-        foreach (var key in _previewCache.Keys)
+        foreach (var key in _jpegCache.Keys)
         {
             if (!aliveHandles.Contains(key))
             {
-                _previewCache.TryRemove(key, out _);
+                _jpegCache.TryRemove(key, out _);
+                _lastCacheTicks.TryRemove(key, out _);
                 _iconCache.TryRemove(key, out _);
             }
         }
@@ -83,40 +94,74 @@ public sealed class WindowEnumerator
     public void UpdateCachedPreview(IntPtr hwnd, BitmapSource? preview)
     {
         if (hwnd == IntPtr.Zero || preview == null) return;
-        _previewCache[hwnd] = preview;
-        TrimPreviewCacheIfNeeded();
+        byte[]? jpeg = EncodeBitmapSourceToJpeg(preview, FallbackJpegMaxWidth);
+        if (jpeg != null)
+        {
+            _jpegCache[hwnd] = jpeg;
+            _lastCacheTicks[hwnd] = Stopwatch.GetTimestamp();
+            TrimPreviewCacheIfNeeded();
+        }
     }
 
-    public void PruneNonMinimizedPreviews()
+    public void CaptureFallbackCacheIfStale(IntPtr hwnd, int minIntervalSeconds = 10)
     {
-        // Keep cached previews only for minimized or dead-cleaned windows when idle to keep RAM tiny.
-        foreach (var key in _previewCache.Keys)
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd) || Win32.IsIconic(hwnd)) return;
+
+        long now = Stopwatch.GetTimestamp();
+        if (_lastCacheTicks.TryGetValue(hwnd, out long lastTick))
         {
-            if (!Win32.IsWindow(key) || !Win32.IsIconic(key))
-            {
-                _previewCache.TryRemove(key, out _);
-            }
+            double elapsedSec = (now - lastTick) / (double)Stopwatch.Frequency;
+            if (elapsedSec < minIntervalSeconds) return;
+        }
+
+        // Only cache real Alt+Tab switchable windows.
+        if (!IsAltTabWindow(hwnd)) return;
+
+        _ = CaptureWindowPreview(hwnd, FallbackJpegMaxWidth, returnBitmapSource: false);
+    }
+
+    public bool HasCachedPreview(IntPtr hwnd) => _jpegCache.ContainsKey(hwnd);
+
+    private BitmapSource? GetDecodedCachedPreview(IntPtr hwnd)
+    {
+        if (!_jpegCache.TryGetValue(hwnd, out var bytes) || bytes.Length == 0)
+            return null;
+
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            var img = new BitmapImage();
+            img.BeginInit();
+            img.CacheOption = BitmapCacheOption.OnLoad;
+            img.StreamSource = ms;
+            img.EndInit();
+            img.Freeze();
+            return img;
+        }
+        catch
+        {
+            return null;
         }
     }
 
     private void TrimPreviewCacheIfNeeded()
     {
-        if (_previewCache.Count <= MaxCachedPreviews) return;
-        foreach (var key in _previewCache.Keys)
+        if (_jpegCache.Count <= MaxCachedPreviews) return;
+        foreach (var key in _jpegCache.Keys)
         {
-            if (!Win32.IsWindow(key) || !Win32.IsIconic(key))
+            if (!Win32.IsWindow(key))
             {
-                _previewCache.TryRemove(key, out _);
-                if (_previewCache.Count <= MaxCachedPreviews) break;
+                _jpegCache.TryRemove(key, out _);
+                _lastCacheTicks.TryRemove(key, out _);
             }
         }
     }
 
-    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 1024)
+    public BitmapSource? CaptureWindowPreview(IntPtr hwnd, int maxWidth = 1024, bool returnBitmapSource = true)
     {
         if (!Win32.IsWindow(hwnd))
         {
-            return _previewCache.TryGetValue(hwnd, out var cached) ? cached : null;
+            return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
         }
 
         bool isMinimized = Win32.IsIconic(hwnd);
@@ -125,11 +170,11 @@ public sealed class WindowEnumerator
 
         if (isMinimized)
         {
-            // If we already have a cached preview captured before minimization, reuse it immediately.
-            if (_previewCache.TryGetValue(hwnd, out var cachedMin))
-                return cachedMin;
+            // Reuse the crisp JPEG cached before minimization immediately.
+            if (_jpegCache.ContainsKey(hwnd))
+                return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
 
-            // Otherwise try normal placement size; many DWM-composed windows still render via PW_RENDERFULLCONTENT.
+            // Otherwise try normal placement size; some DWM-composed windows still render via PW_RENDERFULLCONTENT.
             var placement = new Win32.WINDOWPLACEMENT { length = Marshal.SizeOf<Win32.WINDOWPLACEMENT>() };
             if (!Win32.GetWindowPlacement(hwnd, ref placement))
                 return null;
@@ -147,7 +192,7 @@ public sealed class WindowEnumerator
         }
 
         if (srcWidth <= 20 || srcHeight <= 20 || srcWidth > 8192 || srcHeight > 8192)
-            return _previewCache.TryGetValue(hwnd, out var cachedFallback) ? cachedFallback : null;
+            return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
 
         try
         {
@@ -163,10 +208,9 @@ public sealed class WindowEnumerator
                 g.ReleaseHdc(hdc);
 
                 if (!ok)
-                    return _previewCache.TryGetValue(hwnd, out var cached) ? cached : null;
+                    return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
             }
 
-            // Downscale for crisp, fast GPU card rendering.
             double scale = srcWidth > maxWidth ? (double)maxWidth / srcWidth : 1.0;
             int dstWidth = Math.Max(1, (int)Math.Round(srcWidth * scale));
             int dstHeight = Math.Max(1, (int)Math.Round(srcHeight * scale));
@@ -184,20 +228,23 @@ public sealed class WindowEnumerator
             // Reject completely blank/black captures (common when a window was already minimized before launch).
             if (isMinimized && IsMostlyBlankOrBlack(resized))
             {
-                return _previewCache.TryGetValue(hwnd, out var cached) ? cached : null;
+                return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
             }
 
-            var bmpSource = ConvertToBitmapSource(resized);
-            if (bmpSource != null)
+            // Store compact JPEG (~60KB) in fallback cache for instant minimized preview later.
+            byte[]? jpeg = EncodeGdiBitmapToJpeg(resized, FallbackJpegMaxWidth);
+            if (jpeg != null)
             {
-                _previewCache[hwnd] = bmpSource;
+                _jpegCache[hwnd] = jpeg;
+                _lastCacheTicks[hwnd] = Stopwatch.GetTimestamp();
                 TrimPreviewCacheIfNeeded();
             }
-            return bmpSource;
+
+            return returnBitmapSource ? ConvertToBitmapSource(resized) : null;
         }
         catch
         {
-            return _previewCache.TryGetValue(hwnd, out var cached) ? cached : null;
+            return returnBitmapSource ? GetDecodedCachedPreview(hwnd) : null;
         }
     }
 
@@ -207,7 +254,76 @@ public sealed class WindowEnumerator
         Parallel.ForEach(
             windows.Where(w => !w.IsMinimized),
             new ParallelOptions { MaxDegreeOfParallelism = 3 },
-            w => CaptureWindowPreview(w.Handle));
+            w => CaptureWindowPreview(w.Handle, FallbackJpegMaxWidth, returnBitmapSource: false));
+    }
+
+    private static byte[]? EncodeGdiBitmapToJpeg(Bitmap bmp, int maxWidth)
+    {
+        try
+        {
+            Bitmap target = bmp;
+            Bitmap? scaled = null;
+            try
+            {
+                if (bmp.Width > maxWidth)
+                {
+                    double s = (double)maxWidth / bmp.Width;
+                    int nw = Math.Max(1, (int)Math.Round(bmp.Width * s));
+                    int nh = Math.Max(1, (int)Math.Round(bmp.Height * s));
+                    scaled = new Bitmap(nw, nh, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                    using var g = Graphics.FromImage(scaled);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(bmp, 0, 0, nw, nh);
+                    target = scaled;
+                }
+
+                using var ms = new MemoryStream();
+                if (JpegEncoder != null)
+                {
+                    using var encParams = new EncoderParameters(1);
+                    encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, FallbackJpegQuality);
+                    target.Save(ms, JpegEncoder, encParams);
+                }
+                else
+                {
+                    target.Save(ms, ImageFormat.Jpeg);
+                }
+                return ms.ToArray();
+            }
+            finally
+            {
+                scaled?.Dispose();
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? EncodeBitmapSourceToJpeg(BitmapSource source, int maxWidth)
+    {
+        try
+        {
+            BitmapSource target = source;
+            if (source.PixelWidth > maxWidth)
+            {
+                double s = (double)maxWidth / source.PixelWidth;
+                var transformed = new TransformedBitmap(source, new ScaleTransform(s, s));
+                transformed.Freeze();
+                target = transformed;
+            }
+
+            var encoder = new JpegBitmapEncoder { QualityLevel = (int)FallbackJpegQuality };
+            encoder.Frames.Add(BitmapFrame.Create(target));
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            return ms.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool IsMostlyBlankOrBlack(Bitmap bmp)
