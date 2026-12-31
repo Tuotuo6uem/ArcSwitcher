@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using ArcSwitcher.Core;
 using ArcSwitcher.Native;
 using Brush = System.Windows.Media.Brush;
@@ -40,6 +42,7 @@ public partial class SwitcherOverlayWindow : Window
     private readonly Dictionary<IntPtr, (WgcWindowStream Stream, WindowCardControl Card)> _liveStreams = new();
     private readonly List<WindowCardControl> _allSlots = new();
     private readonly List<WindowCardControl> _realCards = new();
+    private readonly DispatcherTimer _idleMemoryTrimTimer;
 
     private IntPtr _hwnd = IntPtr.Zero;
     private int _sessionId;
@@ -67,6 +70,16 @@ public partial class SwitcherOverlayWindow : Window
         InitializeComponent();
         _enumerator = enumerator;
         _config = config;
+
+        _idleMemoryTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _idleMemoryTrimTimer.Tick += (_, _) =>
+        {
+            _idleMemoryTrimTimer.Stop();
+            if (!_isOpen)
+            {
+                TrimIdleMemory();
+            }
+        };
 
         SourceInitialized += (_, _) =>
         {
@@ -117,6 +130,7 @@ public partial class SwitcherOverlayWindow : Window
 
     public bool OpenSession(bool reverseDirection)
     {
+        _idleMemoryTrimTimer.Stop();
         _sessionId++;
         int currentSession = _sessionId;
 
@@ -138,9 +152,9 @@ public partial class SwitcherOverlayWindow : Window
         _cardWidth = _config.BaseCardWidth * scaleFactor;
         _cardHeight = _config.BaseCardHeight * scaleFactor;
         _targetCaptureWidth = Math.Clamp(
-            (int)(screen.Bounds.Width * 0.58 * Math.Max(1.0, _config.CardSizeScale)),
-            1024,
-            1920);
+            (int)(screen.Bounds.Width * 0.48 * Math.Max(1.0, _config.CardSizeScale)),
+            960,
+            1440);
 
         BuildCardSlots(windows);
 
@@ -171,7 +185,7 @@ public partial class SwitcherOverlayWindow : Window
         {
             Parallel.ForEach(
                 snapshotTargets,
-                new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                new ParallelOptions { MaxDegreeOfParallelism = 2 },
                 entry =>
                 {
                     if (_sessionId != currentSession) return;
@@ -385,8 +399,29 @@ public partial class SwitcherOverlayWindow : Window
         CardsCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+        _idleMemoryTrimTimer.Stop();
+        _idleMemoryTrimTimer.Start();
         SessionClosed?.Invoke();
+    }
+
+    public void ScheduleIdleMemoryTrim()
+    {
+        if (_isOpen) return;
+        _idleMemoryTrimTimer.Stop();
+        _idleMemoryTrimTimer.Start();
+    }
+
+    public void TrimIdleMemory()
+    {
+        if (_isOpen) return;
+
+        // Release D3D11/DXGI device while idle, compact LOH, and trim OS working set.
+        _wgcManager.ReleaseIdleDevice();
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        Win32.SetProcessWorkingSetSize(Win32.GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
     }
 
     public void DisposeResources()
@@ -482,13 +517,19 @@ public partial class SwitcherOverlayWindow : Window
         if (!_liveStreams.TryGetValue(hwnd, out var entry)) return;
         _liveStreams.Remove(hwnd);
 
-        BitmapSource? frozen = cacheSnapshot ? entry.Stream.CaptureFrozenSnapshot() : null;
+        // Save compact JPEG directly from the current WriteableBitmap without cloning a 10MB WIC bitmap!
+        if (cacheSnapshot && entry.Stream.CurrentBitmap != null)
+        {
+            _enumerator.UpdateCachedPreview(hwnd, entry.Stream.CurrentBitmap);
+        }
+
+        // Only freeze a UI clone onto the card if the overlay is still open (scrolling between cards).
+        BitmapSource? cardFrozen = (_isOpen && cacheSnapshot) ? entry.Stream.CaptureFrozenSnapshot() : null;
         entry.Stream.Dispose();
 
-        if (frozen != null)
+        if (cardFrozen != null)
         {
-            entry.Card.FreezeCurrentLiveFrame(frozen);
-            _enumerator.UpdateCachedPreview(hwnd, frozen);
+            entry.Card.FreezeCurrentLiveFrame(cardFrozen);
         }
     }
 

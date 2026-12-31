@@ -159,7 +159,11 @@ public partial class App : System.Windows.Application
         // Warm up compact ~60KB JPEG fallback snapshots once at startup so any window minimized
         // later already has a crisp cached preview (< 1.5MB total RAM, 0% idle polling CPU).
         IntPtr ownHwnd = _overlayWindow.NativeHandle;
-        _ = Task.Run(() => _enumerator.WarmupVisiblePreviews(ownHwnd));
+        _ = Task.Run(() =>
+        {
+            _enumerator.WarmupVisiblePreviews(ownHwnd);
+            Dispatcher.BeginInvoke(() => _overlayWindow?.TrimIdleMemory());
+        });
 
         _winEventProc = OnWinEvent;
         _fgEventHook = Win32.SetWinEventHook(
@@ -201,13 +205,22 @@ public partial class App : System.Windows.Application
 
             if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd && prevHwnd != _overlayWindow.NativeHandle)
             {
-                _ = Task.Run(() => _enumerator.CaptureFallbackCacheIfStale(prevHwnd, minIntervalSeconds: 10));
+                _ = Task.Run(() =>
+                {
+                    if (_enumerator.CaptureFallbackCacheIfStale(prevHwnd, minIntervalSeconds: 30))
+                    {
+                        Dispatcher.BeginInvoke(() => _overlayWindow?.ScheduleIdleMemoryTrim());
+                    }
+                });
             }
 
             _ = Task.Run(async () =>
             {
                 await Task.Delay(350);
-                _enumerator.CaptureFallbackCacheIfStale(hwnd, minIntervalSeconds: 10);
+                if (_enumerator.CaptureFallbackCacheIfStale(hwnd, minIntervalSeconds: 30))
+                {
+                    _ = Dispatcher.BeginInvoke(() => _overlayWindow?.ScheduleIdleMemoryTrim());
+                }
             });
         }
         else if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)

@@ -163,7 +163,11 @@ public sealed class WgcCaptureManager : IDisposable
         }
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Releases the shared D3D11 device and WinRT GraphicsDevice while idle to reclaim
+    /// ~60-100MB of GPU driver / DXGI working set. Automatically re-initializes on next Alt+Tab.
+    /// </summary>
+    public void ReleaseIdleDevice()
     {
         lock (_d3dLock)
         {
@@ -181,7 +185,15 @@ public sealed class WgcCaptureManager : IDisposable
                 Marshal.Release(_d3dDevice);
                 _d3dDevice = IntPtr.Zero;
             }
+
+            _initAttempted = false;
+            _isSupported = false;
         }
+    }
+
+    public void Dispose()
+    {
+        ReleaseIdleDevice();
     }
 }
 

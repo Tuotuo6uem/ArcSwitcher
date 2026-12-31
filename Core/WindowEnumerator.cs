@@ -16,9 +16,9 @@ namespace ArcSwitcher.Core;
 
 public sealed class WindowEnumerator
 {
-    private const int MaxCachedPreviews = 24;
-    private const int FallbackJpegMaxWidth = 960;
-    private const long FallbackJpegQuality = 88L;
+    private const int MaxCachedPreviews = 20;
+    private const int FallbackJpegMaxWidth = 760;
+    private const long FallbackJpegQuality = 84L;
 
     // Store compressed ~50-80KB JPEGs instead of 4-8MB uncompressed WIC bitmaps so
     // keeping minimized fallback previews for every open window uses < 1.5MB total RAM.
@@ -103,21 +103,22 @@ public sealed class WindowEnumerator
         }
     }
 
-    public void CaptureFallbackCacheIfStale(IntPtr hwnd, int minIntervalSeconds = 10)
+    public bool CaptureFallbackCacheIfStale(IntPtr hwnd, int minIntervalSeconds = 30)
     {
-        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd) || Win32.IsIconic(hwnd)) return;
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd) || Win32.IsIconic(hwnd)) return false;
 
         long now = Stopwatch.GetTimestamp();
         if (_lastCacheTicks.TryGetValue(hwnd, out long lastTick))
         {
             double elapsedSec = (now - lastTick) / (double)Stopwatch.Frequency;
-            if (elapsedSec < minIntervalSeconds) return;
+            if (elapsedSec < minIntervalSeconds) return false;
         }
 
         // Only cache real Alt+Tab switchable windows.
-        if (!IsAltTabWindow(hwnd)) return;
+        if (!IsAltTabWindow(hwnd)) return false;
 
         _ = CaptureWindowPreview(hwnd, FallbackJpegMaxWidth, returnBitmapSource: false);
+        return true;
     }
 
     public bool HasCachedPreview(IntPtr hwnd) => _jpegCache.ContainsKey(hwnd);
@@ -250,11 +251,15 @@ public sealed class WindowEnumerator
 
     public void WarmupVisiblePreviews(IntPtr ownWindowHandle)
     {
+        // Sequential warmup avoids spiking 3-4 parallel 4K GDI bitmaps on LOH at startup.
         var windows = GetSwitchableWindows(ownWindowHandle);
-        Parallel.ForEach(
-            windows.Where(w => !w.IsMinimized),
-            new ParallelOptions { MaxDegreeOfParallelism = 3 },
-            w => CaptureWindowPreview(w.Handle, FallbackJpegMaxWidth, returnBitmapSource: false));
+        int count = 0;
+        foreach (var w in windows)
+        {
+            if (w.IsMinimized) continue;
+            CaptureWindowPreview(w.Handle, FallbackJpegMaxWidth, returnBitmapSource: false);
+            if (++count >= 10) break;
+        }
     }
 
     private static byte[]? EncodeGdiBitmapToJpeg(Bitmap bmp, int maxWidth)
