@@ -40,7 +40,9 @@ public partial class SettingsWindow : Window
             SelectComboByTag(ThemeCombo, _config.Theme.ToString());
             SelectComboByTag(PreviewModeCombo, _config.PreviewMode.ToString());
             SelectComboByTag(TitleBarCombo, _config.TitleBarMode.ToString());
-            BlurSlider.Value = _config.FastBlurRadius;
+            BlurEnableCheck.IsChecked = _config.EnableBackgroundBlur;
+            BlurSlider.Value = Math.Clamp(_config.FastBlurRadius, 1, 22);
+            BlurSlider.IsEnabled = _config.EnableBackgroundBlur;
             PlaceholderCheck.IsChecked = _config.ShowPlaceholderFrames;
             PlaceholderOpacitySlider.Value = _config.PlaceholderOpacity;
             PlaceholderOpacitySlider.IsEnabled = _config.ShowPlaceholderFrames;
@@ -94,7 +96,9 @@ public partial class SettingsWindow : Window
             _config.TitleBarMode = titleMode;
         }
 
+        _config.EnableBackgroundBlur = BlurEnableCheck.IsChecked == true;
         _config.FastBlurRadius = (int)Math.Round(BlurSlider.Value);
+        BlurSlider.IsEnabled = _config.EnableBackgroundBlur;
         _config.ShowPlaceholderFrames = PlaceholderCheck.IsChecked == true;
         _config.PlaceholderOpacity = Math.Round(PlaceholderOpacitySlider.Value, 2);
         PlaceholderOpacitySlider.IsEnabled = _config.ShowPlaceholderFrames;
@@ -118,7 +122,7 @@ public partial class SettingsWindow : Window
         PopoutValue.Text = $"{_config.PopoutDistanceWidthRatio * 100:0.0}%";
         CardSizeValue.Text = $"{_config.CardSizeScale:0.00}x";
         FocusScaleValue.Text = $"{_config.FocusScale:0.00}x";
-        BlurValue.Text = _config.FastBlurRadius == 0 ? "关闭" : $"{_config.FastBlurRadius}";
+        BlurValue.Text = !_config.EnableBackgroundBlur ? "已关闭" : $"{_config.FastBlurRadius}";
         PlaceholderOpacityValue.Text = $"{_config.PlaceholderOpacity * 100:0}%";
         SmoothValue.Text = $"{_config.SmoothLambda:0}";
     }

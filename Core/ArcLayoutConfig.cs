@@ -57,7 +57,7 @@ public sealed class ArcLayoutConfig
     public double PopoutDistanceWidthRatio { get; set; } = 0.165;
 
     /// <summary>整体卡片尺寸倍率（基于 320x212）。</summary>
-    public double CardSizeScale { get; set; } = 1.0;
+    public double CardSizeScale { get; set; } = 1.28;
 
     public double BaseCardWidth { get; set; } = 320.0;
     public double BaseCardHeight { get; set; } = 212.0;
@@ -70,7 +70,10 @@ public sealed class ArcLayoutConfig
     public double PopoutSigma { get; set; } = 0.48;
 
     // --- 视觉细节 ---
-    /// <summary>背景高斯模糊强度（0 为不模糊，默认 5）。</summary>
+    /// <summary>是否启用实时背景模糊（关闭后背景完全透明清晰且不暂停）。</summary>
+    public bool EnableBackgroundBlur { get; set; } = true;
+
+    /// <summary>背景模糊浓度/风格强度（1~7 柔和实时模糊，8~22 深度亚克力实时模糊，默认 5）。</summary>
     public int FastBlurRadius { get; set; } = 5;
 
     /// <summary>是否使用半透明空框补全圆弧。</summary>
@@ -114,6 +117,7 @@ public sealed class ArcLayoutConfig
         PopoutDistanceWidthRatio = def.PopoutDistanceWidthRatio;
         CardSizeScale = def.CardSizeScale;
         FocusScale = def.FocusScale;
+        EnableBackgroundBlur = def.EnableBackgroundBlur;
         FastBlurRadius = def.FastBlurRadius;
         ShowPlaceholderFrames = def.ShowPlaceholderFrames;
         PlaceholderOpacity = def.PlaceholderOpacity;

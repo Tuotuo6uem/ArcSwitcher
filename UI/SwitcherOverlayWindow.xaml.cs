@@ -71,16 +71,43 @@ public partial class SwitcherOverlayWindow : Window
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
+
+            // Strip any residual border/caption style so DWM glass never draws a 1px frame.
+            long style = Win32.GetWindowLongPtr(_hwnd, Win32.GWL_STYLE).ToInt64();
+            style &= ~(Win32.WS_CAPTION | Win32.WS_THICKFRAME | Win32.WS_BORDER);
+            Win32.SetWindowLongPtr(_hwnd, Win32.GWL_STYLE, new IntPtr(style));
+
             long exStyle = Win32.GetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE).ToInt64();
             Win32.SetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE, new IntPtr(exStyle | Win32.WS_EX_TOOLWINDOW));
 
+            // Disable Win11 DWM rounded corners & border on the full-screen overlay.
+            uint noRound = Win32.DWMWCP_DONOTROUND;
+            Win32.DwmSetWindowAttribute(_hwnd, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref noRound, sizeof(uint));
+            uint noBorder = Win32.DWMWA_COLOR_NONE;
+            Win32.DwmSetWindowAttribute(_hwnd, Win32.DWMWA_BORDER_COLOR, ref noBorder, sizeof(uint));
+
+            // Extend DWM glass across the entire client area while keeping DirectX hardware acceleration (AllowsTransparency=False).
+            var hwndSource = HwndSource.FromHwnd(_hwnd);
+            if (hwndSource?.CompositionTarget != null)
+            {
+                hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
+            }
+            var margins = new Win32.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            Win32.DwmExtendFrameIntoClientArea(_hwnd, ref margins);
+
             _taskbarCreatedMsg = Win32.RegisterWindowMessage("TaskbarCreated");
-            HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+            hwndSource?.AddHook(WndProc);
         };
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == Win32.WM_NCCALCSIZE && wParam != IntPtr.Zero)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
         if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
         {
             TaskbarRecreated?.Invoke();
@@ -104,10 +131,8 @@ public partial class SwitcherOverlayWindow : Window
 
         Win32.GetCursorPos(out var cursorPt);
         var screen = Screen.FromPoint(new System.Drawing.Point(cursorPt.X, cursorPt.Y));
-        var bgBitmap = CaptureBlurredScreenBackground(screen.Bounds, _config.FastBlurRadius);
 
         PositionOnScreen(screen.Bounds);
-        BlurredBackgroundImage.Source = bgBitmap;
 
         double scaleFactor = Math.Clamp(Height / 1080.0, 0.72, 1.45) * Math.Clamp(_config.CardSizeScale, 0.65, 1.5);
         _cardWidth = _config.BaseCardWidth * scaleFactor;
@@ -136,6 +161,7 @@ public partial class SwitcherOverlayWindow : Window
 
         Show();
         Topmost = true;
+        ApplyLiveBackdropBlur();
 
         SyncLiveStreams();
 
@@ -354,8 +380,8 @@ public partial class SwitcherOverlayWindow : Window
         _sessionId++;
         CompositionTarget.Rendering -= OnCompositionRendering;
         StopAllLiveStreams(cacheSnapshots: false);
+        SetDwmAccent(Win32.AccentState.ACCENT_DISABLED, 0);
         Hide();
-        BlurredBackgroundImage.Source = null;
         CardsCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
@@ -641,140 +667,81 @@ public partial class SwitcherOverlayWindow : Window
         Height = physicalBounds.Height / dpiScaleY;
     }
 
-    private static ImageSource? CaptureBlurredScreenBackground(Rectangle bounds, int blurRadius)
+    private void ApplyLiveBackdropBlur()
     {
+        if (_hwnd == IntPtr.Zero) return;
+
+        // Re-assert transparent composition background & full-client glass frame.
+        var hwndSource = HwndSource.FromHwnd(_hwnd);
+        if (hwndSource?.CompositionTarget != null)
+        {
+            hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
+        }
+        var margins = new Win32.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        Win32.DwmExtendFrameIntoClientArea(_hwnd, ref margins);
+
+        if (!_config.EnableBackgroundBlur || _config.FastBlurRadius <= 0)
+        {
+            SetDwmAccent(Win32.AccentState.ACCENT_DISABLED, 0);
+            BackdropTint.Fill = System.Windows.Media.Brushes.Transparent;
+            return;
+        }
+
+        int strength = Math.Clamp(_config.FastBlurRadius, 1, 22);
+        if (strength <= 7)
+        {
+            // Lighter real-time DWM blur behind (keeps underlying video & animated wallpapers live).
+            SetDwmAccent(Win32.AccentState.ACCENT_ENABLE_BLURBEHIND, 0);
+            byte tintAlpha = (byte)Math.Clamp(strength * 4, 4, 30);
+            BackdropTint.Fill = _isDarkTheme
+                ? new SolidColorBrush(Color.FromArgb((byte)(tintAlpha + 14), 8, 12, 20))
+                : new SolidColorBrush(Color.FromArgb(tintAlpha, 0, 0, 0));
+        }
+        else
+        {
+            // Deep real-time Windows 10/11 Acrylic Gaussian blur behind.
+            double t = (strength - 7) / 15.0; // 0.0 .. 1.0
+            byte alpha = (byte)Math.Clamp(Math.Round(18 + t * 96), 12, 120);
+            uint abgr = _isDarkTheme
+                ? ((uint)alpha << 24) | 0x0018120Cu  // Dark slate tint (ABGR: B=18, G=12, R=0C)
+                : ((uint)alpha << 24) | 0x00F8F5F0u; // Soft frosted white tint
+            SetDwmAccent(Win32.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND, abgr);
+            BackdropTint.Fill = System.Windows.Media.Brushes.Transparent;
+        }
+    }
+
+    private void SetDwmAccent(Win32.AccentState state, uint gradientColorAbgr)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+
+        var accent = new Win32.AccentPolicy
+        {
+            AccentState = state,
+            AccentFlags = state == Win32.AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND ? 2u : 0u,
+            GradientColor = gradientColorAbgr,
+            AnimationId = 0
+        };
+
+        int size = Marshal.SizeOf<Win32.AccentPolicy>();
+        IntPtr ptr = Marshal.AllocHGlobal(size);
         try
         {
-            using var screenBmp = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-            using (var g = Graphics.FromImage(screenBmp))
+            Marshal.StructureToPtr(accent, ptr, false);
+            var data = new Win32.WindowCompositionAttributeData
             {
-                g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
-            }
-
-            if (blurRadius <= 0)
-            {
-                return WindowEnumerator.ConvertToBitmapSource(screenBmp);
-            }
-
-            int smallW = Math.Max(16, bounds.Width / 4);
-            int smallH = Math.Max(16, bounds.Height / 4);
-            using var smallBmp = new Bitmap(smallW, smallH, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-            using (var g = Graphics.FromImage(smallBmp))
-            {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
-                g.DrawImage(screenBmp, 0, 0, smallW, smallH);
-            }
-
-            ApplyFastGaussianBlur(smallBmp, Math.Clamp(blurRadius, 2, 24));
-            return WindowEnumerator.ConvertToBitmapSource(smallBmp);
+                Attribute = 19, // WCA_ACCENT_POLICY
+                Data = ptr,
+                SizeOfData = size
+            };
+            Win32.SetWindowCompositionAttribute(_hwnd, ref data);
         }
         catch
         {
-            return null;
-        }
-    }
-
-    private static void ApplyFastGaussianBlur(Bitmap bmp, int radius)
-    {
-        int w = bmp.Width;
-        int h = bmp.Height;
-        var rect = new Rectangle(0, 0, w, h);
-        var data = bmp.LockBits(rect, ImageLockMode.ReadWrite, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-
-        try
-        {
-            int stride = data.Stride;
-            int totalBytes = stride * h;
-            byte[] src = new byte[totalBytes];
-            byte[] tmp = new byte[totalBytes];
-            Marshal.Copy(data.Scan0, src, 0, totalBytes);
-
-            int r = Math.Max(1, radius / 2);
-            for (int pass = 0; pass < 3; pass++)
-            {
-                BoxBlurHorizontal(src, tmp, w, h, stride, r);
-                BoxBlurVertical(tmp, src, w, h, stride, r);
-            }
-
-            Marshal.Copy(src, 0, data.Scan0, totalBytes);
+            // Ignore on unsupported Windows builds.
         }
         finally
         {
-            bmp.UnlockBits(data);
-        }
-    }
-
-    private static void BoxBlurHorizontal(byte[] src, byte[] dst, int w, int h, int stride, int r)
-    {
-        int diam = r * 2 + 1;
-        for (int y = 0; y < h; y++)
-        {
-            int row = y * stride;
-            int sumB = 0, sumG = 0, sumR = 0;
-
-            for (int i = -r; i <= r; i++)
-            {
-                int x = Math.Clamp(i, 0, w - 1);
-                int idx = row + x * 4;
-                sumB += src[idx];
-                sumG += src[idx + 1];
-                sumR += src[idx + 2];
-            }
-
-            for (int x = 0; x < w; x++)
-            {
-                int outIdx = row + x * 4;
-                dst[outIdx] = (byte)(sumB / diam);
-                dst[outIdx + 1] = (byte)(sumG / diam);
-                dst[outIdx + 2] = (byte)(sumR / diam);
-                dst[outIdx + 3] = 255;
-
-                int xAdd = Math.Min(x + r + 1, w - 1);
-                int xSub = Math.Max(x - r, 0);
-                int addIdx = row + xAdd * 4;
-                int subIdx = row + xSub * 4;
-
-                sumB += src[addIdx] - src[subIdx];
-                sumG += src[addIdx + 1] - src[subIdx + 1];
-                sumR += src[addIdx + 2] - src[subIdx + 2];
-            }
-        }
-    }
-
-    private static void BoxBlurVertical(byte[] src, byte[] dst, int w, int h, int stride, int r)
-    {
-        int diam = r * 2 + 1;
-        for (int x = 0; x < w; x++)
-        {
-            int col = x * 4;
-            int sumB = 0, sumG = 0, sumR = 0;
-
-            for (int i = -r; i <= r; i++)
-            {
-                int y = Math.Clamp(i, 0, h - 1);
-                int idx = y * stride + col;
-                sumB += src[idx];
-                sumG += src[idx + 1];
-                sumR += src[idx + 2];
-            }
-
-            for (int y = 0; y < h; y++)
-            {
-                int outIdx = y * stride + col;
-                dst[outIdx] = (byte)(sumB / diam);
-                dst[outIdx + 1] = (byte)(sumG / diam);
-                dst[outIdx + 2] = (byte)(sumR / diam);
-                dst[outIdx + 3] = 255;
-
-                int yAdd = Math.Min(y + r + 1, h - 1);
-                int ySub = Math.Max(y - r, 0);
-                int addIdx = yAdd * stride + col;
-                int subIdx = ySub * stride + col;
-
-                sumB += src[addIdx] - src[subIdx];
-                sumG += src[addIdx + 1] - src[subIdx + 1];
-                sumR += src[addIdx + 2] - src[subIdx + 2];
-            }
+            Marshal.FreeHGlobal(ptr);
         }
     }
 

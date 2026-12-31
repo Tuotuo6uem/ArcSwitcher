@@ -3,23 +3,17 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="#FF10131A"
+        Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         ShowActivated="False"
         Focusable="False">
     <Grid x:Name="RootGrid"
-          Background="Transparent"
+          Background="#01000000"
           MouseLeftButtonDown="RootGrid_MouseLeftButtonDown">
-        <!-- 预烘焙高斯模糊的全屏背景图（零实时 Shader 重算开销，满帧硬件加速） -->
-        <Image x:Name="BlurredBackgroundImage"
-               Stretch="Fill"
-               RenderOptions.BitmapScalingMode="Linear"
-               IsHitTestVisible="False" />
-
-        <!-- 极轻的柔化层 -->
-        <Rectangle x:Name="BackdropTint" Fill="#0E000000" IsHitTestVisible="False" />
+        <!-- 轻度背景柔化遮罩（背景本体由 DWM 原生实时硬件合成，视频与动态壁纸全程播放不暂停） -->
+        <Rectangle x:Name="BackdropTint" Fill="Transparent" IsHitTestVisible="False" />
 
         <!-- 弧形卡片画布 -->
         <Canvas x:Name="CardsCanvas"

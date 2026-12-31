@@ -213,6 +213,14 @@
                             </ComboBox>
                         </Grid>
 
+                        <CheckBox x:Name="BlurEnableCheck"
+                                  Margin="0,2,0,10"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="启用实时背景模糊（底层画面实时播放不暂停）"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="140" />
@@ -220,7 +228,7 @@
                                 <ColumnDefinition Width="56" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Style="{StaticResource RowLabel}" Text="背景模糊强度" />
-                            <Slider x:Name="BlurSlider" Grid.Column="1" Minimum="0" Maximum="22" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
+                            <Slider x:Name="BlurSlider" Grid.Column="1" Minimum="1" Maximum="22" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnControlChanged" VerticalAlignment="Center" />
                             <TextBlock x:Name="BlurValue" Grid.Column="2" Style="{StaticResource ValueBadge}" />
                         </Grid>
 
