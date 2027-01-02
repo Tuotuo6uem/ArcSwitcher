@@ -41,6 +41,7 @@ public partial class App : System.Windows.Application
     private IntPtr _minEventHook = IntPtr.Zero;
     private IntPtr _lastForegroundHwnd = IntPtr.Zero;
     private Win32.WinEventDelegate? _winEventProc;
+    private readonly SemaphoreSlim _bgCaptureGate = new(1, 1);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -184,37 +185,58 @@ public partial class App : System.Windows.Application
 
         if (eventType == Win32.EVENT_SYSTEM_FOREGROUND)
         {
-            // Lightly cache both the window we are leaving and the newly focused window (throttled to 10s per window).
+            // Lightly cache both the window we are leaving and the newly focused window (throttled to 30s per window),
+            // strictly skipping fullscreen/borderless 3D game windows and limiting concurrency to 1.
             IntPtr prevHwnd = _lastForegroundHwnd;
             _lastForegroundHwnd = hwnd;
 
             if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd && prevHwnd != _overlayWindow.NativeHandle)
             {
-                _ = Task.Run(() =>
-                {
-                    if (_enumerator.CaptureFallbackCacheIfStale(prevHwnd, minIntervalSeconds: 30))
-                    {
-                        Dispatcher.BeginInvoke(() => _overlayWindow?.ScheduleIdleMemoryTrim());
-                    }
-                });
+                _ = CaptureBackgroundWindowSafeAsync(prevHwnd, delayMs: 0);
             }
 
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(350);
-                if (_enumerator.CaptureFallbackCacheIfStale(hwnd, minIntervalSeconds: 30))
-                {
-                    _ = Dispatcher.BeginInvoke(() => _overlayWindow?.ScheduleIdleMemoryTrim());
-                }
-            });
+            _ = CaptureBackgroundWindowSafeAsync(hwnd, delayMs: 350);
         }
         else if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)
         {
-            // Fallback capture if this window wasn't cached yet when minimized.
+            // Fallback capture if this window wasn't cached yet when minimized (skip fullscreen games).
             if (!_enumerator.HasCachedPreview(hwnd))
             {
-                _ = Task.Run(() => _enumerator.CaptureWindowPreview(hwnd, maxWidth: 960, returnBitmapSource: false));
+                _ = Task.Run(async () =>
+                {
+                    if (!await _bgCaptureGate.WaitAsync(0)) return;
+                    try
+                    {
+                        if (_overlayWindow?.IsSessionOpen == true) return;
+                        if (_enumerator.IsFullscreenGameWindow(hwnd)) return;
+                        _enumerator.CaptureWindowPreview(hwnd, maxWidth: 960, returnBitmapSource: false);
+                    }
+                    finally
+                    {
+                        _bgCaptureGate.Release();
+                    }
+                });
             }
+        }
+    }
+
+    private async Task CaptureBackgroundWindowSafeAsync(IntPtr hwnd, int delayMs)
+    {
+        if (delayMs > 0) await Task.Delay(delayMs);
+        if (_enumerator == null || _overlayWindow == null || _overlayWindow.IsSessionOpen) return;
+        if (!await _bgCaptureGate.WaitAsync(0)) return;
+        try
+        {
+            if (_overlayWindow.IsSessionOpen) return;
+            if (_enumerator.IsFullscreenGameWindow(hwnd)) return;
+            if (_enumerator.CaptureFallbackCacheIfStale(hwnd, minIntervalSeconds: 30))
+            {
+                _ = Dispatcher.BeginInvoke(() => _overlayWindow?.ScheduleIdleMemoryTrim());
+            }
+        }
+        finally
+        {
+            _bgCaptureGate.Release();
         }
     }
 
@@ -503,7 +525,16 @@ public partial class App : System.Windows.Application
         using var dotBrush = new SolidBrush(Color.White);
         g.FillEllipse(dotBrush, 7, 13, 6, 6);
 
-        return Icon.FromHandle(bmp.GetHicon());
+        IntPtr hIcon = bmp.GetHicon();
+        try
+        {
+            using var tempIcon = Icon.FromHandle(hIcon);
+            return (Icon)tempIcon.Clone();
+        }
+        finally
+        {
+            Win32.DestroyIcon(hIcon);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

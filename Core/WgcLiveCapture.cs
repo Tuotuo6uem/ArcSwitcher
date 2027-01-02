@@ -25,7 +25,19 @@ public sealed class WgcCaptureManager : IDisposable
     private IDirect3DDevice? _winrtDevice;
     private bool _initAttempted;
     private bool _isSupported;
+    private int _initializing;
     public string? LastInitError { get; private set; }
+
+    /// <summary>
+    /// Non-blocking readiness check: returns true only when D3D11 + WinRT GraphicsDevice are already initialized.
+    /// Never stalls the WPF UI thread on dual-GPU laptops.
+    /// </summary>
+    public bool IsReady => _initAttempted && _isSupported && _winrtDevice != null;
+
+    /// <summary>
+    /// Returns true if initialization already completed and confirmed WGC is unsupported on this OS.
+    /// </summary>
+    public bool IsConfirmedUnsupported => _initAttempted && !_isSupported && Volatile.Read(ref _initializing) == 0;
 
     public bool IsAvailable
     {
@@ -34,6 +46,38 @@ public sealed class WgcCaptureManager : IDisposable
             EnsureInitialized();
             return _isSupported && _winrtDevice != null;
         }
+    }
+
+    /// <summary>
+    /// Asynchronously initializes the shared D3D11 device on a background thread so opening Alt+Tab
+    /// after an idle memory trim never blocks the UI thread for 300-500ms on Optimus/dual-GPU laptops.
+    /// </summary>
+    public void WarmupAsync(Action? onReady = null)
+    {
+        if (IsReady)
+        {
+            onReady?.Invoke();
+            return;
+        }
+        if (IsConfirmedUnsupported) return;
+        if (Interlocked.CompareExchange(ref _initializing, 1, 0) != 0) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                EnsureInitialized();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _initializing, 0);
+            }
+
+            if (IsReady)
+            {
+                onReady?.Invoke();
+            }
+        });
     }
 
     private void EnsureInitialized()
@@ -135,7 +179,7 @@ public sealed class WgcCaptureManager : IDisposable
         Action<WriteableBitmap> onFrameReady,
         Func<bool>? shouldPauseUpload = null)
     {
-        if (!IsAvailable || hwnd == IntPtr.Zero || _winrtDevice == null)
+        if (!IsReady || hwnd == IntPtr.Zero || _winrtDevice == null)
             return null;
 
         try

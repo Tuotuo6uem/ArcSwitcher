@@ -26,6 +26,7 @@ public partial class DesktopCardControl : UserControl
     private static readonly Brush LightPlaceholderBorder = FreezeBrush(Color.FromArgb(175, 255, 255, 255));
     private static readonly Brush LightIconsPillBg = FreezeBrush(Color.FromArgb(218, 255, 255, 255));
     private static readonly Brush LightNewDesktopBg = FreezeBrush(Color.FromArgb(228, 255, 255, 255));
+    private static readonly Brush LightCloseFg = FreezeBrush(Color.FromArgb(255, 90, 98, 112));
 
     private static readonly Brush DarkCardBg = FreezeBrush(Color.FromArgb(238, 28, 32, 40));
     private static readonly Brush DarkTitleFg = FreezeBrush(Color.FromArgb(255, 240, 244, 250));
@@ -41,6 +42,7 @@ public partial class DesktopCardControl : UserControl
     private static readonly Brush DarkIconsPillBg = FreezeBrush(Color.FromArgb(210, 22, 26, 36));
     private static readonly Brush DarkNewDesktopBg = FreezeBrush(Color.FromArgb(212, 28, 32, 42));
     private static readonly Brush DarkPreviewBg = FreezeBrush(Color.FromArgb(255, 21, 24, 32));
+    private static readonly Brush DarkCloseFg = FreezeBrush(Color.FromArgb(215, 235, 240, 248));
 
     private static Brush FreezeBrush(Color c)
     {
@@ -49,6 +51,8 @@ public partial class DesktopCardControl : UserControl
         return b;
     }
 
+    public event Action? DeleteRequested;
+
     public VirtualDesktopInfo? DesktopInfo { get; }
     public int SlotIndex { get; set; }
     public bool IsPlaceholder { get; }
@@ -56,6 +60,7 @@ public partial class DesktopCardControl : UserControl
 
     private readonly bool _isDark;
     private readonly bool _lowPowerGpuMode;
+    private readonly bool _canDelete;
     private readonly double _placeholderOpacity;
     private bool _isHovered;
     private bool _isCenteredSelected;
@@ -68,7 +73,8 @@ public partial class DesktopCardControl : UserControl
         double height,
         bool isDark,
         bool lowPowerGpuMode = false,
-        double dpiScale = 1.0)
+        double dpiScale = 1.0,
+        bool canDelete = false)
     {
         InitializeComponent();
 
@@ -77,6 +83,7 @@ public partial class DesktopCardControl : UserControl
         IsPlaceholder = false;
         _isDark = isDark;
         _lowPowerGpuMode = lowPowerGpuMode;
+        _canDelete = canDelete && !info.IsNewDesktopAction;
         _placeholderOpacity = 1.0;
 
         Width = width;
@@ -145,6 +152,7 @@ public partial class DesktopCardControl : UserControl
 
         OuterBorder.Background = _isDark ? DarkCardBg : LightCardBg;
         NameText.Foreground = _isDark ? DarkTitleFg : LightTitleFg;
+        CloseButton.Foreground = _isDark ? DarkCloseFg : LightCloseFg;
         NameText.Text = info.Name;
         FallbackNumberText.Text = $"{info.Index + 1}";
 
@@ -218,6 +226,7 @@ public partial class DesktopCardControl : UserControl
         if (IsPlaceholder) return;
         _isHovered = true;
         UpdateBorderVisual();
+        UpdateCloseButtonVisibility();
     }
 
     private void Card_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
@@ -225,6 +234,38 @@ public partial class DesktopCardControl : UserControl
         if (IsPlaceholder) return;
         _isHovered = false;
         UpdateBorderVisual();
+        UpdateCloseButtonVisibility();
+    }
+
+    private void UpdateCloseButtonVisibility()
+    {
+        if (!_canDelete)
+        {
+            CloseButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_isHovered)
+        {
+            BadgeBorder.Visibility = Visibility.Collapsed;
+            CloseButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CloseButton.Visibility = Visibility.Collapsed;
+            BadgeBorder.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void CloseButton_PreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        DeleteRequested?.Invoke();
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
     }
 
     private void PreviewContainer_SizeChanged(object sender, SizeChangedEventArgs e)

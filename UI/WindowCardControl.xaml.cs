@@ -14,8 +14,8 @@ public partial class WindowCardControl : UserControl
 {
     // Light theme brushes
     private static readonly Brush LightCardBg = FreezeBrush(Color.FromArgb(250, 255, 255, 255));
-    private static readonly Brush LightHeaderBg = FreezeBrush(Color.FromArgb(255, 255, 255, 255));
-    private static readonly Brush LightHeaderDivider = FreezeBrush(Color.FromArgb(20, 0, 0, 0));
+    private static readonly Brush LightHeaderBg = FreezeBrush(Color.FromArgb(245, 255, 255, 255));
+    private static readonly Brush LightHeaderDivider = FreezeBrush(Color.FromArgb(22, 0, 0, 0));
     private static readonly Brush LightTitleFg = FreezeBrush(Color.FromArgb(255, 31, 36, 45));
     private static readonly Brush LightPreviewBg = FreezeBrush(Color.FromArgb(255, 245, 247, 250));
     private static readonly Brush LightSubFg = FreezeBrush(Color.FromArgb(255, 107, 114, 128));
@@ -96,15 +96,15 @@ public partial class WindowCardControl : UserControl
         }
 
         // Pre-bake static rounded clip, image, and ClearType header into a native-DPI GPU texture
-        // so animating 15+ cards on 4K 120Hz is a pure GPU quad blit (<0.2ms/frame) with zero blur.
+        // so animating 15+ cards on 4K 120Hz/240Hz is a pure GPU quad blit (<0.2ms/frame) with zero blur.
         EnableStaticCardCache();
 
         ApplyRealTheme();
-        ApplyHeaderVisibility(isFocused: false);
+        ConfigureStaticLayoutForTitleBarMode();
 
         TitleText.Text = item.Title;
-        IconImage.Source = item.Icon;
-        PlaceholderIcon.Source = item.Icon;
+        OverlayTitleText.Text = item.Title;
+        SetIcon(item.Icon);
         PlaceholderLabel.Text = item.IsMinimized ? "窗口已最小化" : "正在加载预览...";
 
         if (item.Preview != null)
@@ -162,30 +162,40 @@ public partial class WindowCardControl : UserControl
     private void ApplyRealTheme()
     {
         OuterBorder.Background = _isDark ? DarkCardBg : LightCardBg;
+        OuterBorder.BorderBrush = _isDark ? DarkNormalBorder : LightNormalBorder;
+        OuterBorder.BorderThickness = new Thickness(1.2);
+        FocusOutline.BorderBrush = _isDark ? DarkFocusedBorder : LightFocusedBorder;
+
         TitleText.Foreground = _isDark ? DarkTitleFg : LightTitleFg;
         HeaderCloseButton.Foreground = _isDark ? DarkCloseFg : LightCloseFg;
+
+        OverlayHeaderBorder.Background = _isDark ? DarkHeaderBg : LightHeaderBg;
+        OverlayHeaderBorder.BorderBrush = _isDark ? DarkHeaderDivider : LightHeaderDivider;
+        OverlayTitleText.Foreground = _isDark ? DarkTitleFg : LightTitleFg;
+        OverlayHeaderCloseButton.Foreground = _isDark ? DarkCloseFg : LightCloseFg;
+
         PreviewContainer.Background = _isDark ? DarkPreviewBg : LightPreviewBg;
         PlaceholderLabel.Foreground = _isDark ? DarkSubFg : LightSubFg;
     }
 
-    private void ApplyHeaderVisibility(bool isFocused)
+    /// <summary>
+    /// Configures HeaderRow, PreviewContainer margins, and Clip ONCE at construction time.
+    /// In FocusedOnly mode, OuterBorder stays permanently fixed (no header row resize) and
+    /// OverlayHeaderBorder floats above it, so scrolling focus NEVER causes WPF Measure/Arrange
+    /// or BitmapCache invalidation!
+    /// </summary>
+    private void ConfigureStaticLayoutForTitleBarMode()
     {
-        bool showHeader = _titleBarMode switch
-        {
-            TitleBarVisibilityMode.Always => true,
-            TitleBarVisibilityMode.FocusedOnly => isFocused,
-            TitleBarVisibilityMode.Hidden => false,
-            _ => true
-        };
+        bool useStaticHeaderRow = _titleBarMode == TitleBarVisibilityMode.Always;
+        _isHeaderVisible = useStaticHeaderRow;
 
-        _isHeaderVisible = showHeader;
-
-        if (showHeader)
+        if (useStaticHeaderRow)
         {
             HeaderRow.Height = new GridLength(34);
             HeaderBorder.Visibility = Visibility.Visible;
             PreviewContainer.Margin = new Thickness(6, 0, 6, 6);
             PreviewContainer.CornerRadius = new CornerRadius(8, 8, 12, 12);
+            OverlayHeaderBorder.Visibility = Visibility.Collapsed;
         }
         else
         {
@@ -193,6 +203,17 @@ public partial class WindowCardControl : UserControl
             HeaderBorder.Visibility = Visibility.Collapsed;
             PreviewContainer.Margin = new Thickness(6);
             PreviewContainer.CornerRadius = new CornerRadius(12);
+
+            if (_titleBarMode == TitleBarVisibilityMode.FocusedOnly)
+            {
+                OverlayHeaderBorder.Visibility = Visibility.Visible;
+                OverlayHeaderBorder.Opacity = 0.0;
+                OverlayHeaderBorder.IsHitTestVisible = false;
+            }
+            else
+            {
+                OverlayHeaderBorder.Visibility = Visibility.Collapsed;
+            }
         }
 
         UpdatePreviewClip();
@@ -204,20 +225,37 @@ public partial class WindowCardControl : UserControl
         if (IsPlaceholder || !_showHoverCloseButton || !_isCardHovered)
         {
             HeaderCloseButton.Visibility = Visibility.Collapsed;
+            OverlayHeaderCloseButton.Visibility = Visibility.Collapsed;
             CornerCloseButton.Visibility = Visibility.Collapsed;
             return;
         }
 
-        if (_isHeaderVisible)
+        if (_titleBarMode == TitleBarVisibilityMode.Always)
         {
             HeaderCloseButton.Visibility = Visibility.Visible;
+            OverlayHeaderCloseButton.Visibility = Visibility.Collapsed;
+            CornerCloseButton.Visibility = Visibility.Collapsed;
+        }
+        else if (_titleBarMode == TitleBarVisibilityMode.FocusedOnly && _isFocusedVisual == true)
+        {
+            HeaderCloseButton.Visibility = Visibility.Collapsed;
+            OverlayHeaderCloseButton.Visibility = Visibility.Visible;
             CornerCloseButton.Visibility = Visibility.Collapsed;
         }
         else
         {
             HeaderCloseButton.Visibility = Visibility.Collapsed;
+            OverlayHeaderCloseButton.Visibility = Visibility.Collapsed;
             CornerCloseButton.Visibility = Visibility.Visible;
         }
+    }
+
+    public void SetIcon(ImageSource? icon)
+    {
+        if (IsPlaceholder || icon == null) return;
+        IconImage.Source = icon;
+        OverlayIconImage.Source = icon;
+        PlaceholderIcon.Source = icon;
     }
 
     private void Card_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
@@ -344,25 +382,27 @@ public partial class WindowCardControl : UserControl
         if (_isFocusedVisual != shouldFocus)
         {
             _isFocusedVisual = shouldFocus;
-            ApplyHeaderVisibility(shouldFocus);
 
-            if (shouldFocus)
+            // Zero-reflow focus transition: ONLY toggle pure GPU Opacity on sibling overlays
+            // so OuterBorder never re-layouts and its BitmapCache never invalidates!
+            FocusOutline.Opacity = shouldFocus ? 1.0 : 0.0;
+
+            if (_titleBarMode == TitleBarVisibilityMode.FocusedOnly)
             {
-                OuterBorder.BorderBrush = _isDark ? DarkFocusedBorder : LightFocusedBorder;
-                OuterBorder.BorderThickness = new Thickness(2.4);
-                if (!_lowPowerGpuMode)
-                {
-                    ShadowLayer.Opacity = _isDark ? 1.0 : 0.95;
-                }
+                OverlayHeaderBorder.Opacity = shouldFocus ? 1.0 : 0.0;
+                OverlayHeaderBorder.IsHitTestVisible = shouldFocus;
             }
-            else
+
+            if (!_lowPowerGpuMode)
             {
-                OuterBorder.BorderBrush = _isDark ? DarkNormalBorder : LightNormalBorder;
-                OuterBorder.BorderThickness = new Thickness(1.2);
-                if (!_lowPowerGpuMode)
-                {
-                    ShadowLayer.Opacity = _isDark ? 0.72 : 0.62;
-                }
+                ShadowLayer.Opacity = shouldFocus
+                    ? (_isDark ? 1.0 : 0.95)
+                    : (_isDark ? 0.72 : 0.62);
+            }
+
+            if (_isCardHovered)
+            {
+                UpdateCloseButtonVisibility();
             }
         }
     }

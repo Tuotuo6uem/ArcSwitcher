@@ -29,6 +29,7 @@ public sealed class InputHookManager : IDisposable
 
     private volatile bool _isSwitcherActive;
     private volatile bool _isPaused;
+    private volatile bool _swallowedTabDown;
 
     public IntPtr KeyboardHookHandle => _keyboardHook;
     public int LastHookError { get; private set; }
@@ -231,10 +232,12 @@ public sealed class InputHookManager : IDisposable
                 if (kbd.vkCode == Win32.VK_TAB && altDown)
                 {
                     bool shiftDown = (Win32.GetAsyncKeyState(Win32.VK_SHIFT) & 0x8000) != 0;
+                    _swallowedTabDown = true;
                     if (!_isSwitcherActive)
                     {
                         _isSwitcherActive = true;
-                        SetMouseHookOnHookThread(true);
+                        // Post mouse-hook installation asynchronously so KeyboardHookCallback returns immediately.
+                        SetMouseHookEnabled(true);
                         AltTabTriggered?.Invoke(shiftDown);
                     }
                     else
@@ -249,7 +252,7 @@ public sealed class InputHookManager : IDisposable
                     if (kbd.vkCode == Win32.VK_ESCAPE)
                     {
                         _isSwitcherActive = false;
-                        SetMouseHookOnHookThread(false);
+                        SetMouseHookEnabled(false);
                         CancelRequested?.Invoke();
                         return (IntPtr)1;
                     }
@@ -269,10 +272,16 @@ public sealed class InputHookManager : IDisposable
             }
             else if (isKeyUp)
             {
+                if (kbd.vkCode == Win32.VK_TAB && _swallowedTabDown)
+                {
+                    _swallowedTabDown = false;
+                    return (IntPtr)1;
+                }
+
                 if ((kbd.vkCode == Win32.VK_LMENU || kbd.vkCode == Win32.VK_RMENU || kbd.vkCode == Win32.VK_MENU) && _isSwitcherActive)
                 {
                     _isSwitcherActive = false;
-                    SetMouseHookOnHookThread(false);
+                    SetMouseHookEnabled(false);
                     AltReleased?.Invoke();
                 }
             }

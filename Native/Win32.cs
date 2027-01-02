@@ -29,6 +29,7 @@ internal static class Win32
     public const int VK_RCONTROL = 0xA3;
     public const int VK_LWIN = 0x5B;
     public const int VK_D = 0x44;
+    public const int VK_F4 = 0x73;
 
     public const uint INPUT_KEYBOARD = 1;
     public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
@@ -93,6 +94,7 @@ internal static class Win32
 
     public const int SW_RESTORE = 9;
     public const int SW_SHOW = 5;
+    public const int SW_MINIMIZE = 6;
 
     public const int WM_QUIT = 0x0012;
     public const uint WM_APP = 0x8000;
@@ -294,6 +296,9 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetShellWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);

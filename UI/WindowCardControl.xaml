@@ -221,5 +221,63 @@
                         Click="CloseButton_Click" />
             </Grid>
         </Border>
+
+        <!-- FocusedOnly 模式专用的零重排叠加标题栏（位于 OuterBorder 外部，切换焦点仅改 Opacity，不触发布局重排也不破坏 BitmapCache） -->
+        <Border x:Name="OverlayHeaderBorder"
+                VerticalAlignment="Top"
+                Height="34"
+                CornerRadius="18,18,0,0"
+                Background="#F5FFFFFF"
+                BorderBrush="#18000000"
+                BorderThickness="0,0,0,1"
+                Padding="12,2,8,0"
+                Opacity="0"
+                Visibility="Collapsed"
+                IsHitTestVisible="False">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Image x:Name="OverlayIconImage"
+                       Grid.Column="0"
+                       Width="16"
+                       Height="16"
+                       Margin="0,0,8,0"
+                       VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality" />
+
+                <TextBlock x:Name="OverlayTitleText"
+                           Grid.Column="1"
+                           VerticalAlignment="Center"
+                           Foreground="#FF1F242D"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" />
+
+                <Button x:Name="OverlayHeaderCloseButton"
+                        Grid.Column="2"
+                        Margin="6,0,0,0"
+                        VerticalAlignment="Center"
+                        Style="{StaticResource HeaderCloseButtonStyle}"
+                        Foreground="#FF5A6270"
+                        ToolTip="关闭窗口"
+                        Visibility="Collapsed"
+                        PreviewMouseLeftButtonDown="CloseButton_PreviewMouseLeftButtonDown"
+                        Click="CloseButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- 独立焦点高亮外框（切换焦点仅改 GPU Opacity，绝不触发 OuterBorder 边框重排或 BitmapCache 失效） -->
+        <Border x:Name="FocusOutline"
+                CornerRadius="18"
+                BorderThickness="2.4"
+                BorderBrush="#FFFFFFFF"
+                Background="Transparent"
+                Opacity="0"
+                IsHitTestVisible="False" />
     </Grid>
 </UserControl>

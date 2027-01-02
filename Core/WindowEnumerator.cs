@@ -25,9 +25,18 @@ public sealed class WindowEnumerator
     private readonly ConcurrentDictionary<IntPtr, byte[]> _jpegCache = new();
     private readonly ConcurrentDictionary<IntPtr, long> _lastCacheTicks = new();
     private readonly ConcurrentDictionary<IntPtr, ImageSource> _iconCache = new();
+    private readonly ConcurrentDictionary<IntPtr, string> _processNameCache = new();
     private static readonly ImageCodecInfo? JpegEncoder = ImageCodecInfo
         .GetImageEncoders()
         .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+    private static readonly HashSet<string> NonGameProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "msedge", "chrome", "firefox", "brave", "opera", "vivaldi", "arc",
+        "code", "devenv", "rider64", "idea64", "antigravity", "windowsterminal", "powershell",
+        "pwsh", "cmd", "weixin", "qq", "wechat", "dingtalk", "feishu", "slack", "discord",
+        "wps", "winword", "excel", "powerpnt", "notion", "obsidian", "notepad", "notepad++"
+    };
 
     private static readonly HashSet<string> IgnoredClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -61,7 +70,7 @@ public sealed class WindowEnumerator
             aliveHandles.Add(hwnd);
 
             bool isMinimized = Win32.IsIconic(hwnd);
-            string procName = GetProcessName(hwnd);
+            string procName = GetCachedProcessName(hwnd);
 
             var item = new WindowItem
             {
@@ -69,7 +78,7 @@ public sealed class WindowEnumerator
                 Title = title,
                 ProcessName = procName,
                 IsMinimized = isMinimized,
-                Icon = GetOrFetchIcon(hwnd),
+                Icon = GetCachedIcon(hwnd),
                 Preview = GetDecodedCachedPreview(hwnd)
             };
 
@@ -85,10 +94,74 @@ public sealed class WindowEnumerator
                 _jpegCache.TryRemove(key, out _);
                 _lastCacheTicks.TryRemove(key, out _);
                 _iconCache.TryRemove(key, out _);
+                _processNameCache.TryRemove(key, out _);
+            }
+        }
+        foreach (var key in _processNameCache.Keys)
+        {
+            if (!aliveHandles.Contains(key) && !Win32.IsWindow(key))
+            {
+                _processNameCache.TryRemove(key, out _);
+                _iconCache.TryRemove(key, out _);
             }
         }
 
         return results;
+    }
+
+    public ImageSource? GetCachedIcon(IntPtr hwnd) =>
+        _iconCache.TryGetValue(hwnd, out var cached) ? cached : null;
+
+    public ImageSource? FetchAndCacheIcon(IntPtr hwnd) =>
+        GetOrFetchIcon(hwnd);
+
+    public string GetCachedProcessName(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return string.Empty;
+        if (_processNameCache.TryGetValue(hwnd, out var cached)) return cached;
+        string name = GetProcessName(hwnd);
+        if (!string.IsNullOrEmpty(name))
+        {
+            _processNameCache[hwnd] = name;
+        }
+        return name;
+    }
+
+    /// <summary>
+    /// Detects fullscreen or borderless 3D game windows (including WS_POPUP | WS_MAXIMIZE variants
+    /// and DPI-scaled borderless games) so both Game Performance Mode and background WinEvent capture skip them.
+    /// </summary>
+    public bool IsFullscreenGameWindow(IntPtr hwnd, Rectangle? monitorBounds = null)
+    {
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd) || Win32.IsIconic(hwnd)) return false;
+
+        string procName = GetCachedProcessName(hwnd);
+        if (!string.IsNullOrEmpty(procName) && NonGameProcessNames.Contains(procName))
+            return false;
+
+        if (!Win32.GetWindowRect(hwnd, out var rect)) return false;
+        if (rect.Width < 1024 || rect.Height < 600) return false;
+
+        Rectangle bounds = monitorBounds ??
+                           System.Windows.Forms.Screen.FromRectangle(
+                               new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height)).Bounds;
+
+        const long WS_POPUP = 0x80000000L;
+        const long WS_MAXIMIZE = 0x01000000L;
+        long style = Win32.GetWindowLongPtr(hwnd, Win32.GWL_STYLE).ToInt64();
+        bool hasCaption = (style & Win32.WS_CAPTION) == Win32.WS_CAPTION;
+        bool hasThickFrame = (style & Win32.WS_THICKFRAME) != 0;
+        bool isPopup = (style & WS_POPUP) != 0;
+        bool isMaximized = (style & WS_MAXIMIZE) != 0;
+
+        bool coversMonitor = rect.Width >= bounds.Width - 2 &&
+                             rect.Height >= bounds.Height - 2;
+        bool isBorderlessFullscreen = coversMonitor && !hasCaption && !hasThickFrame;
+        bool isBorderlessPopup = isPopup && !hasCaption &&
+                                 rect.Left <= bounds.Left + 4 && rect.Top <= bounds.Top + 4 &&
+                                 (coversMonitor || !isMaximized || (rect.Width >= 1024 && rect.Height >= 600));
+
+        return isBorderlessFullscreen || isBorderlessPopup;
     }
 
     /// <summary>
@@ -128,7 +201,7 @@ public sealed class WindowEnumerator
             info.WindowCount++;
             if (info.WindowIcons.Count < 4)
             {
-                var icon = GetOrFetchIcon(hwnd);
+                var icon = GetCachedIcon(hwnd);
                 if (icon != null)
                 {
                     info.WindowIcons.Add(icon);
@@ -162,8 +235,8 @@ public sealed class WindowEnumerator
             if (elapsedSec < minIntervalSeconds) return false;
         }
 
-        // Only cache real Alt+Tab switchable windows.
-        if (!IsAltTabWindow(hwnd)) return false;
+        // Only cache real Alt+Tab switchable windows and NEVER PrintWindow fullscreen 3D games in the background.
+        if (!IsAltTabWindow(hwnd) || IsFullscreenGameWindow(hwnd)) return false;
 
         _ = CaptureWindowPreview(hwnd, FallbackJpegMaxWidth, returnBitmapSource: false);
         return true;
@@ -299,12 +372,14 @@ public sealed class WindowEnumerator
 
     public void WarmupVisiblePreviews(IntPtr ownWindowHandle)
     {
-        // Sequential warmup avoids spiking 3-4 parallel 4K GDI bitmaps on LOH at startup.
+        // Sequential warmup avoids spiking 3-4 parallel 4K GDI bitmaps on LOH at startup,
+        // and pre-populates icon & process-name caches off the UI thread.
         var windows = GetSwitchableWindows(ownWindowHandle);
         int count = 0;
         foreach (var w in windows)
         {
-            if (w.IsMinimized) continue;
+            _ = GetOrFetchIcon(w.Handle);
+            if (w.IsMinimized || IsFullscreenGameWindow(w.Handle)) continue;
             CaptureWindowPreview(w.Handle, FallbackJpegMaxWidth, returnBitmapSource: false);
             if (++count >= 10) break;
         }

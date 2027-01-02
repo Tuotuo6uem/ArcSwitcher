@@ -7,6 +7,46 @@
              MouseEnter="Card_MouseEnter"
              MouseLeave="Card_MouseLeave"
              RenderTransformOrigin="0.5,0.5">
+    <UserControl.Resources>
+        <!-- 桌面小卡片悬停删除按钮（原生 Windows 风格：悬停红底白叉） -->
+        <Style x:Key="MiniCloseButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5">
+                            <Path x:Name="CrossPath"
+                                  Data="M 0,0 L 6.5,6.5 M 6.5,0 L 0,6.5"
+                                  Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.4"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFE81123" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="BtnBg" Property="Background" Value="#FFC50F1F" />
+                                <Setter TargetName="CrossPath" Property="Stroke" Value="#FFFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
     <UserControl.RenderTransform>
         <TransformGroup>
             <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
@@ -74,6 +114,18 @@
                                        Foreground="#FF2563EB"
                                        VerticalAlignment="Center" />
                         </Border>
+
+                        <!-- 鼠标悬停卡片时显示在右上角，用于删除该虚拟桌面 -->
+                        <Button x:Name="CloseButton"
+                                Grid.Column="1"
+                                Margin="4,0,0,0"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource MiniCloseButtonStyle}"
+                                Foreground="#FF5A6270"
+                                ToolTip="关闭并删除此桌面"
+                                Visibility="Collapsed"
+                                PreviewMouseLeftButtonDown="CloseButton_PreviewMouseLeftButtonDown"
+                                Click="CloseButton_Click" />
                     </Grid>
 
                     <!-- 同心圆角裁剪预览区 -->
