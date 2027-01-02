@@ -14,6 +14,7 @@ public partial class App : System.Windows.Application
     private ArcLayoutConfig _config = new();
     private InputHookManager? _hookManager;
     private SwitcherOverlayWindow? _overlayWindow;
+    private Guid _overlayDesktopId = Guid.Empty;
     private SettingsWindow? _settingsWindow;
     private WindowEnumerator? _enumerator;
     private WinForms.NotifyIcon? _trayIcon;
@@ -74,37 +75,19 @@ public partial class App : System.Windows.Application
 
         _config = ConfigManager.Load();
         _enumerator = new WindowEnumerator();
-        _overlayWindow = new SwitcherOverlayWindow(_enumerator, _config);
-
-        var helper = new System.Windows.Interop.WindowInteropHelper(_overlayWindow);
-        helper.EnsureHandle();
-
         _hookManager = new InputHookManager();
-        _overlayWindow.SessionClosed += () =>
-        {
-            if (_hookManager != null)
-            {
-                _hookManager.IsSwitcherActive = false;
-                _hookManager.SetMouseHookEnabled(false);
-            }
-        };
-
-        _overlayWindow.TaskbarRecreated += () =>
-        {
-            Dispatcher.BeginInvoke(RefreshTrayIconVisibility);
-        };
+        CreateOverlayWindow();
 
         _hookManager.AltTabTriggered += reverse =>
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (_overlayWindow == null || _hookManager == null) return;
+                if (_hookManager == null || _enumerator == null) return;
+                EnsureOverlayOnCurrentVirtualDesktop();
+                if (_overlayWindow == null) return;
+
                 bool opened = _overlayWindow.OpenSession(reverse);
-                if (opened)
-                {
-                    _hookManager.SetMouseHookEnabled(true);
-                }
-                else
+                if (!opened)
                 {
                     _hookManager.IsSwitcherActive = false;
                     _hookManager.SetMouseHookEnabled(false);
@@ -162,6 +145,8 @@ public partial class App : System.Windows.Application
         _ = Task.Run(() =>
         {
             _enumerator.WarmupVisiblePreviews(ownHwnd);
+            Guid activeDesktop = VirtualDesktopHelper.GetActiveDesktopId(ownHwnd);
+            VirtualDesktopHelper.CaptureCurrentDesktopSnapshotIfStale(activeDesktop, minIntervalSeconds: 0);
             Dispatcher.BeginInvoke(() => _overlayWindow?.TrimIdleMemory());
         });
 
@@ -366,11 +351,72 @@ public partial class App : System.Windows.Application
         if (_sideBottomItem != null) _sideBottomItem.Checked = _config.Side == ArcSide.Bottom;
     }
 
+    private void CreateOverlayWindow()
+    {
+        if (_enumerator == null) return;
+
+        if (_overlayWindow != null)
+        {
+            _overlayWindow.DisposeResources();
+            try { _overlayWindow.Close(); } catch { }
+            _overlayWindow = null;
+        }
+
+        _overlayWindow = new SwitcherOverlayWindow(_enumerator, _config);
+        var helper = new System.Windows.Interop.WindowInteropHelper(_overlayWindow);
+        helper.EnsureHandle();
+        _overlayDesktopId = VirtualDesktopHelper.GetActiveDesktopId(_overlayWindow.NativeHandle);
+
+        _overlayWindow.SessionClosed += () =>
+        {
+            if (_hookManager != null)
+            {
+                _hookManager.IsSwitcherActive = false;
+                _hookManager.SetMouseHookEnabled(false);
+            }
+        };
+
+        _overlayWindow.TaskbarRecreated += () =>
+        {
+            Dispatcher.BeginInvoke(RefreshTrayIconVisibility);
+        };
+    }
+
+    private void EnsureOverlayOnCurrentVirtualDesktop()
+    {
+        if (_overlayWindow == null || _enumerator == null)
+        {
+            CreateOverlayWindow();
+            return;
+        }
+
+        IntPtr overlayHwnd = _overlayWindow.NativeHandle;
+        Guid activeDesktopId = VirtualDesktopHelper.GetActiveDesktopId(overlayHwnd);
+
+        // If the user switched to another virtual desktop (Desktop 2, 3, ...), or if the hidden overlay's
+        // desktop binding cannot be confirmed, recreate the overlay directly on the active virtual desktop.
+        bool desktopChanged = activeDesktopId != Guid.Empty && activeDesktopId != _overlayDesktopId;
+        bool unknownAndNotStrict = activeDesktopId == Guid.Empty &&
+                                   !VirtualDesktopHelper.IsWindowOnCurrentVirtualDesktopStrict(overlayHwnd);
+
+        if (desktopChanged || unknownAndNotStrict)
+        {
+            CreateOverlayWindow();
+            if (activeDesktopId != Guid.Empty)
+            {
+                _overlayDesktopId = activeDesktopId;
+            }
+        }
+    }
+
     private void TriggerPreview()
     {
         Dispatcher.BeginInvoke(() =>
         {
-            if (_overlayWindow == null || _hookManager == null) return;
+            if (_hookManager == null) return;
+            EnsureOverlayOnCurrentVirtualDesktop();
+            if (_overlayWindow == null) return;
+
             _hookManager.IsSwitcherActive = true;
             if (_overlayWindow.OpenSession(false))
             {

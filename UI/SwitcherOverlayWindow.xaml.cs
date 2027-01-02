@@ -27,7 +27,19 @@ public partial class SwitcherOverlayWindow : Window
     private static readonly Brush DarkHintBg = FreezeBrush(Color.FromArgb(168, 18, 21, 28));
     private static readonly Brush DarkHintBorder = FreezeBrush(Color.FromArgb(46, 255, 255, 255));
     private static readonly Brush DarkHintFg = FreezeBrush(Color.FromArgb(220, 255, 255, 255));
+    private static readonly Brush LightFpsFg = FreezeBrush(Color.FromArgb(255, 37, 99, 235));
+    private static readonly Brush DarkFpsFg = FreezeBrush(Color.FromArgb(255, 96, 165, 250));
     private static readonly Brush DarkTint = FreezeBrush(Color.FromArgb(34, 0, 0, 0));
+    private static readonly Brush GameDarkScrim = FreezeBrush(Color.FromArgb(96, 10, 14, 24));
+    private static readonly Brush GameLightScrim = FreezeBrush(Color.FromArgb(62, 10, 14, 24));
+
+    private static readonly HashSet<string> NonGameProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "msedge", "chrome", "firefox", "brave", "opera", "vivaldi", "arc",
+        "code", "devenv", "rider64", "idea64", "antigravity", "windowsterminal", "powershell",
+        "pwsh", "cmd", "weixin", "qq", "wechat", "dingtalk", "feishu", "slack", "discord",
+        "wps", "winword", "excel", "powerpnt", "notion", "obsidian", "notepad", "notepad++"
+    };
 
     private static Brush FreezeBrush(Color c)
     {
@@ -42,21 +54,44 @@ public partial class SwitcherOverlayWindow : Window
     private readonly Dictionary<IntPtr, (WgcWindowStream Stream, WindowCardControl Card)> _liveStreams = new();
     private readonly List<WindowCardControl> _allSlots = new();
     private readonly List<WindowCardControl> _realCards = new();
+    private readonly List<DesktopCardControl> _miniAllSlots = new();
+    private readonly List<DesktopCardControl> _miniRealCards = new();
     private readonly DispatcherTimer _idleMemoryTrimTimer;
+    private readonly DispatcherTimer _liveStreamSyncTimer;
 
     private IntPtr _hwnd = IntPtr.Zero;
     private int _sessionId;
     private bool _isOpen;
+    private volatile bool _isWheelAnimating;
     private bool _isDarkTheme;
+    private bool _isDualWheelActive;
+    private bool _isGamePerformanceActive;
+    private bool _highResTimerActive;
+    private bool _priorityBoosted;
+    private IntPtr _activeGameHwnd = IntPtr.Zero;
     private int _targetCaptureWidth = 1280;
+    private int _currentDesktopIndex;
+    private Guid _currentDesktopId = Guid.Empty;
+    private Rectangle _lastMonitorBounds;
+    private double _dpiScaleX = 1.0;
+    private double _dpiScaleY = 1.0;
 
     private double _currentPosition;
     private double _targetPosition;
     private double _wheelAccumulator;
 
+    private double _miniCurrentPosition;
+    private double _miniTargetPosition;
+    private double _miniWheelAccumulator;
+    private bool _desktopWheelInteracted;
+
     private double _cardWidth;
     private double _cardHeight;
+    private double _miniCardWidth;
+    private double _miniCardHeight;
     private long _lastRenderTick;
+    private long _fpsWindowStartTick;
+    private int _fpsFrameCount;
     private uint _taskbarCreatedMsg;
 
     public event Action? SessionClosed;
@@ -78,6 +113,16 @@ public partial class SwitcherOverlayWindow : Window
             if (!_isOpen)
             {
                 TrimIdleMemory();
+            }
+        };
+
+        _liveStreamSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _liveStreamSyncTimer.Tick += (_, _) =>
+        {
+            _liveStreamSyncTimer.Stop();
+            if (_isOpen)
+            {
+                SyncLiveStreams();
             }
         };
 
@@ -135,7 +180,8 @@ public partial class SwitcherOverlayWindow : Window
         int currentSession = _sessionId;
 
         var windows = _enumerator.GetSwitchableWindows(_hwnd);
-        if (windows.Count == 0)
+        _isDualWheelActive = _config.EnableDualWheel;
+        if (windows.Count == 0 && !_isDualWheelActive)
         {
             return false;
         }
@@ -145,18 +191,42 @@ public partial class SwitcherOverlayWindow : Window
 
         Win32.GetCursorPos(out var cursorPt);
         var screen = Screen.FromPoint(new System.Drawing.Point(cursorPt.X, cursorPt.Y));
+        _lastMonitorBounds = screen.Bounds;
+
+        _isGamePerformanceActive = _config.AutoGamePerformanceMode &&
+                                   DetectFullscreenGame(screen.Bounds, windows, out _activeGameHwnd);
+        if (!_isGamePerformanceActive)
+        {
+            _activeGameHwnd = IntPtr.Zero;
+        }
+
+        // Request 1ms Windows timer precision & AboveNormal scheduling ONLY while overlay is open
+        // so desktop CompositionTarget.Rendering wakes up cleanly at full 120Hz+ (0% idle cost on close).
+        if (!_highResTimerActive)
+        {
+            Win32.timeBeginPeriod(1);
+            _highResTimerActive = true;
+        }
+        if (!_priorityBoosted)
+        {
+            SetProcessPrioritySafe(ProcessPriorityClass.AboveNormal);
+            _priorityBoosted = true;
+        }
 
         PositionOnScreen(screen.Bounds);
 
         double scaleFactor = Math.Clamp(Height / 1080.0, 0.72, 1.45) * Math.Clamp(_config.CardSizeScale, 0.65, 1.5);
         _cardWidth = _config.BaseCardWidth * scaleFactor;
         _cardHeight = _config.BaseCardHeight * scaleFactor;
+        _miniCardWidth = _cardWidth * 0.50;
+        _miniCardHeight = _cardHeight * 0.50;
         _targetCaptureWidth = Math.Clamp(
             (int)(screen.Bounds.Width * 0.48 * Math.Max(1.0, _config.CardSizeScale)),
             960,
             1440);
 
         BuildCardSlots(windows);
+        BuildMiniWheelSlots();
 
         int initialIndex = windows.Count > 1
             ? (reverseDirection ? windows.Count - 1 : 1)
@@ -166,10 +236,19 @@ public partial class SwitcherOverlayWindow : Window
         _currentPosition = windows.Count > 1 ? Math.Max(0, initialIndex - 0.35) : 0;
         _wheelAccumulator = 0;
 
+        _miniTargetPosition = _currentDesktopIndex;
+        _miniCurrentPosition = _currentDesktopIndex;
+        _miniWheelAccumulator = 0;
+        _desktopWheelInteracted = false;
+
         UpdateCardLayouts();
+        UpdateMiniWheelLayouts();
 
         _isOpen = true;
         _lastRenderTick = Stopwatch.GetTimestamp();
+        _fpsWindowStartTick = _lastRenderTick;
+        _fpsFrameCount = 0;
+        FpsText.Text = "-- FPS";
         CompositionTarget.Rendering -= OnCompositionRendering;
         CompositionTarget.Rendering += OnCompositionRendering;
 
@@ -177,29 +256,37 @@ public partial class SwitcherOverlayWindow : Window
         Topmost = true;
         ApplyLiveBackdropBlur();
 
-        SyncLiveStreams();
+        // Defer WGC live stream creation slightly so the opening roll-in animation runs at full 120+ FPS.
+        ScheduleLiveStreamSync();
 
-        int captureWidth = _targetCaptureWidth;
-        var snapshotTargets = windows.Select((w, idx) => (w.Handle, idx)).ToList();
-        _ = Task.Run(() =>
+        int captureWidth = _isGamePerformanceActive ? Math.Min(_targetCaptureWidth, 760) : _targetCaptureWidth;
+        IntPtr skipGameHwnd = _activeGameHwnd;
+        var snapshotTargets = windows
+            .Select((w, idx) => (w.Handle, idx, HasPreview: w.Preview != null))
+            .Where(x => !(_isGamePerformanceActive && (x.HasPreview || x.Handle == skipGameHwnd)))
+            .ToList();
+        if (snapshotTargets.Count > 0)
         {
-            Parallel.ForEach(
-                snapshotTargets,
-                new ParallelOptions { MaxDegreeOfParallelism = 2 },
-                entry =>
-                {
-                    if (_sessionId != currentSession) return;
-                    var preview = _enumerator.CaptureWindowPreview(entry.Handle, captureWidth);
-                    if (preview == null || _sessionId != currentSession) return;
-
-                    Dispatcher.BeginInvoke(() =>
+            _ = Task.Run(() =>
+            {
+                Parallel.ForEach(
+                    snapshotTargets,
+                    new ParallelOptions { MaxDegreeOfParallelism = _isGamePerformanceActive ? 1 : 2 },
+                    entry =>
                     {
                         if (_sessionId != currentSession) return;
-                        var targetCard = _realCards.FirstOrDefault(c => c.WindowItem?.Handle == entry.Handle);
-                        targetCard?.SetPreview(preview, isLiveStream: false);
+                        var preview = _enumerator.CaptureWindowPreview(entry.Handle, captureWidth);
+                        if (preview == null || _sessionId != currentSession) return;
+
+                        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                        {
+                            if (_sessionId != currentSession) return;
+                            var targetCard = _realCards.FirstOrDefault(c => c.WindowItem?.Handle == entry.Handle);
+                            targetCard?.SetPreview(preview, isLiveStream: false);
+                        });
                     });
-                });
-        });
+            });
+        }
 
         return true;
     }
@@ -207,13 +294,82 @@ public partial class SwitcherOverlayWindow : Window
     private void ApplyOverlayTheme()
     {
         BackdropTint.Fill = _isDarkTheme ? DarkTint : LightTint;
-        HintBorder.Visibility = _config.ShowHintBar ? Visibility.Visible : Visibility.Collapsed;
+        bool showAnyHint = _config.ShowHintBar || _config.ShowFpsCounter;
+        HintBorder.Visibility = showAnyHint ? Visibility.Visible : Visibility.Collapsed;
         HintBorder.Background = _isDarkTheme ? DarkHintBg : LightHintBg;
         HintBorder.BorderBrush = _isDarkTheme ? DarkHintBorder : LightHintBorder;
+        HintText.Visibility = _config.ShowHintBar ? Visibility.Visible : Visibility.Collapsed;
         HintText.Foreground = _isDarkTheme ? DarkHintFg : LightHintFg;
-        HintText.Text = _config.ShowHoverCloseButton
-            ? "滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  悬停点 × 关闭窗口  ·  Esc 取消"
-            : "滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  Esc 取消";
+        FpsText.Visibility = _config.ShowFpsCounter ? Visibility.Visible : Visibility.Collapsed;
+        FpsText.Margin = _config.ShowHintBar ? new Thickness(10, 0, 0, 0) : new Thickness(0);
+        FpsText.Foreground = _isDarkTheme ? DarkFpsFg : LightFpsFg;
+        string closePart = _config.ShowHoverCloseButton ? "  ·  悬停点 × 关闭窗口" : "";
+        string dualPart = _isDualWheelActive ? "  ·  小转盘悬停滚轮/点击切换桌面" : "";
+        HintText.Text = $"滚轮 / Tab 切换窗口{dualPart}  ·  松开 Alt 或点击确认{closePart}  ·  Esc 取消";
+    }
+
+    private void BuildMiniWheelSlots()
+    {
+        DesktopWheelCanvas.Children.Clear();
+        _miniAllSlots.Clear();
+        _miniRealCards.Clear();
+        _currentDesktopIndex = 0;
+        _currentDesktopId = Guid.Empty;
+
+        if (!_isDualWheelActive)
+        {
+            DesktopWheelCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        DesktopWheelCanvas.Visibility = Visibility.Visible;
+        var desktops = VirtualDesktopHelper.GetAllVirtualDesktops(_hwnd, includeNewDesktopCard: true);
+        _enumerator.PopulateDesktopSummaries(_hwnd, desktops);
+
+        for (int i = 0; i < desktops.Count; i++)
+        {
+            if (desktops[i].IsCurrent)
+            {
+                _currentDesktopIndex = i;
+                _currentDesktopId = desktops[i].Id;
+                break;
+            }
+        }
+
+        int padSlots = _config.ShowPlaceholderFrames ? 5 : 0;
+
+        for (int s = -padSlots; s < 0; s++)
+        {
+            var placeholder = DesktopCardControl.CreatePlaceholder(
+                s, _miniCardWidth, _miniCardHeight, _isDarkTheme, _config.PlaceholderOpacity);
+            _miniAllSlots.Add(placeholder);
+            DesktopWheelCanvas.Children.Add(placeholder);
+        }
+
+        for (int i = 0; i < desktops.Count; i++)
+        {
+            var info = desktops[i];
+            var card = new DesktopCardControl(
+                info, i, _miniCardWidth, _miniCardHeight, _isDarkTheme, _isGamePerformanceActive, _dpiScaleX);
+
+            card.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                ActivateDesktopCard(card);
+            };
+
+            _miniRealCards.Add(card);
+            _miniAllSlots.Add(card);
+            DesktopWheelCanvas.Children.Add(card);
+        }
+
+        for (int s = desktops.Count; s < desktops.Count + padSlots; s++)
+        {
+            var placeholder = DesktopCardControl.CreatePlaceholder(
+                s, _miniCardWidth, _miniCardHeight, _isDarkTheme, _config.PlaceholderOpacity);
+            _miniAllSlots.Add(placeholder);
+            DesktopWheelCanvas.Children.Add(placeholder);
+        }
     }
 
     private void BuildCardSlots(List<WindowItem> windows)
@@ -236,7 +392,7 @@ public partial class SwitcherOverlayWindow : Window
         for (int i = 0; i < windows.Count; i++)
         {
             var card = new WindowCardControl(
-                windows[i], i, _cardWidth, _cardHeight, _isDarkTheme, _config.TitleBarMode, _config.ShowHoverCloseButton);
+                windows[i], i, _cardWidth, _cardHeight, _isDarkTheme, _config.TitleBarMode, _config.ShowHoverCloseButton, _isGamePerformanceActive, _dpiScaleX);
 
             card.MouseLeftButtonDown += (_, e) =>
             {
@@ -274,7 +430,7 @@ public partial class SwitcherOverlayWindow : Window
         _allSlots.Remove(card);
         CardsCanvas.Children.Remove(card);
 
-        if (_realCards.Count == 0)
+        if (_realCards.Count == 0 && !_isDualWheelActive)
         {
             CancelSession();
             return;
@@ -297,17 +453,24 @@ public partial class SwitcherOverlayWindow : Window
 
         if (!_config.WrapAroundScroll)
         {
-            _targetPosition = Math.Clamp(_targetPosition, 0, _realCards.Count - 1);
-            _currentPosition = Math.Clamp(_currentPosition, 0, _realCards.Count - 1);
+            int maxIdx = Math.Max(0, _realCards.Count - 1);
+            _targetPosition = Math.Clamp(_targetPosition, 0, maxIdx);
+            _currentPosition = Math.Clamp(_currentPosition, 0, maxIdx);
         }
 
         UpdateCardLayouts();
-        SyncLiveStreams();
+        ScheduleLiveStreamSync();
     }
 
     public void StepSelection(int delta)
     {
+        // Tab / Shift+Tab / Arrow keys ONLY rotate the Big Wheel.
         if (!_isOpen || _realCards.Count <= 1) return;
+        if (_desktopWheelInteracted)
+        {
+            _desktopWheelInteracted = false;
+            UpdateMiniWheelLayouts();
+        }
 
         if (_config.WrapAroundScroll)
         {
@@ -321,14 +484,47 @@ public partial class SwitcherOverlayWindow : Window
             _targetPosition = next;
         }
 
-        SyncLiveStreams();
+        _isWheelAnimating = true;
+        ScheduleLiveStreamSync();
     }
 
     public void OnMouseWheel(int wheelDelta)
     {
-        if (!_isOpen || _realCards.Count <= 1) return;
+        if (!_isOpen) return;
 
         int effectiveDelta = _config.InvertWheelDirection ? -wheelDelta : wheelDelta;
+
+        // Route mouse wheel to the Small Desktop Wheel ONLY when the cursor is inside its curved region.
+        if (_isDualWheelActive && _miniRealCards.Count > 1 && IsCursorOverMiniWheel())
+        {
+            bool wasInteracted = _desktopWheelInteracted;
+            _desktopWheelInteracted = true;
+            _miniWheelAccumulator += effectiveDelta;
+            const double miniThreshold = 100.0;
+
+            while (Math.Abs(_miniWheelAccumulator) >= miniThreshold)
+            {
+                int direction = _miniWheelAccumulator < 0 ? 1 : -1;
+                _miniWheelAccumulator -= Math.Sign(_miniWheelAccumulator) * 120.0;
+
+                double next = Math.Round(_miniTargetPosition) + direction;
+                _miniTargetPosition = Math.Clamp(next, 0, _miniRealCards.Count - 1);
+            }
+            _isWheelAnimating = true;
+            if (!wasInteracted)
+            {
+                UpdateMiniWheelLayouts();
+            }
+            return;
+        }
+
+        if (_realCards.Count <= 1) return;
+        if (_desktopWheelInteracted)
+        {
+            _desktopWheelInteracted = false;
+            UpdateMiniWheelLayouts();
+        }
+
         _wheelAccumulator += effectiveDelta;
         const double stepThreshold = 100.0;
         bool stepped = false;
@@ -347,13 +543,59 @@ public partial class SwitcherOverlayWindow : Window
 
         if (stepped)
         {
-            SyncLiveStreams();
+            _isWheelAnimating = true;
+            ScheduleLiveStreamSync();
         }
+    }
+
+    private void ScheduleLiveStreamSync()
+    {
+        _liveStreamSyncTimer.Stop();
+        _liveStreamSyncTimer.Start();
+    }
+
+    private bool IsCursorOverMiniWheel()
+    {
+        if (!_isDualWheelActive || _miniAllSlots.Count == 0) return false;
+        if (!Win32.GetCursorPos(out var pt)) return false;
+
+        double dipX = pt.X / _dpiScaleX - Left;
+        double dipY = pt.Y / _dpiScaleY - Top;
+        const double pad = 16.0;
+
+        for (int i = 0; i < _miniAllSlots.Count; i++)
+        {
+            var slot = _miniAllSlots[i];
+            if (slot.Visibility != Visibility.Visible) continue;
+            var r = slot.LayoutBounds;
+            if (r.Width <= 0 || r.Height <= 0) continue;
+            if (dipX >= r.Left - pad && dipX <= r.Right + pad &&
+                dipY >= r.Top - pad && dipY <= r.Bottom + pad)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public void ConfirmSelection()
     {
         if (!_isOpen) return;
+
+        // If the user last scrolled the Small Desktop Wheel to another desktop or "+ New Desktop",
+        // releasing Alt confirms that desktop switch directly.
+        if (_isDualWheelActive && _desktopWheelInteracted && _miniRealCards.Count > 0)
+        {
+            int miniIdx = Math.Clamp((int)Math.Round(_miniTargetPosition), 0, _miniRealCards.Count - 1);
+            var targetCard = _miniRealCards[miniIdx];
+            if (targetCard.DesktopInfo != null &&
+                (targetCard.DesktopInfo.IsNewDesktopAction || !targetCard.DesktopInfo.IsCurrent))
+            {
+                ActivateDesktopCard(targetCard);
+                return;
+            }
+        }
 
         int count = _realCards.Count;
         int selectedIndex = -1;
@@ -368,10 +610,52 @@ public partial class SwitcherOverlayWindow : Window
         ConfirmAndActivate(selectedIndex);
     }
 
+    private void ActivateDesktopCard(DesktopCardControl card)
+    {
+        var info = card.DesktopInfo;
+        if (info == null)
+        {
+            CancelSession();
+            return;
+        }
+
+        int currentIndex = _currentDesktopIndex;
+        bool wasGameMode = _isGamePerformanceActive;
+        Rectangle monitorBounds = _lastMonitorBounds;
+
+        CloseOverlayInternal(captureDesktopSnapshot: false);
+
+        if (info.IsNewDesktopAction)
+        {
+            VirtualDesktopHelper.CreateNewVirtualDesktop();
+            SchedulePostSwitchSnapshot(wasGameMode, monitorBounds);
+            return;
+        }
+
+        if (!info.IsCurrent && info.Index != currentIndex)
+        {
+            VirtualDesktopHelper.SwitchToDesktopByIndex(currentIndex, info.Index);
+            SchedulePostSwitchSnapshot(wasGameMode, monitorBounds);
+        }
+    }
+
+    private void SchedulePostSwitchSnapshot(bool wasGameMode, Rectangle monitorBounds)
+    {
+        if (wasGameMode || !_config.EnableDualWheel) return;
+        IntPtr ownHwnd = _hwnd;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(750);
+            if (_isOpen) return;
+            Guid newDesktopId = VirtualDesktopHelper.GetActiveDesktopId(ownHwnd);
+            VirtualDesktopHelper.CaptureCurrentDesktopSnapshotIfStale(newDesktopId, monitorBounds, minIntervalSeconds: 2);
+        });
+    }
+
     public void CancelSession()
     {
         if (!_isOpen) return;
-        CloseOverlayInternal();
+        CloseOverlayInternal(captureDesktopSnapshot: true);
     }
 
     private void ConfirmAndActivate(int index)
@@ -380,7 +664,7 @@ public partial class SwitcherOverlayWindow : Window
             ? _realCards[index].WindowItem!.Handle
             : IntPtr.Zero;
 
-        CloseOverlayInternal();
+        CloseOverlayInternal(captureDesktopSnapshot: true);
 
         if (targetHandle != IntPtr.Zero)
         {
@@ -388,20 +672,54 @@ public partial class SwitcherOverlayWindow : Window
         }
     }
 
-    private void CloseOverlayInternal()
+    private void CloseOverlayInternal(bool captureDesktopSnapshot = true)
     {
+        bool wasGameMode = _isGamePerformanceActive;
+        Guid closedDesktopId = _currentDesktopId;
+        Rectangle monitorBounds = _lastMonitorBounds;
+
         _isOpen = false;
+        _isWheelAnimating = false;
+        _liveStreamSyncTimer.Stop();
         _sessionId++;
         CompositionTarget.Rendering -= OnCompositionRendering;
-        StopAllLiveStreams(cacheSnapshots: true);
+        StopAllLiveStreams(cacheSnapshots: !_isGamePerformanceActive);
         SetDwmAccent(Win32.AccentState.ACCENT_DISABLED, 0);
+        if (_isGamePerformanceActive)
+        {
+            _isGamePerformanceActive = false;
+            _activeGameHwnd = IntPtr.Zero;
+        }
+        if (_priorityBoosted)
+        {
+            _priorityBoosted = false;
+            SetProcessPrioritySafe(ProcessPriorityClass.Normal);
+        }
+        if (_highResTimerActive)
+        {
+            _highResTimerActive = false;
+            Win32.timeEndPeriod(1);
+        }
         Hide();
         CardsCanvas.Children.Clear();
+        DesktopWheelCanvas.Children.Clear();
         _allSlots.Clear();
         _realCards.Clear();
+        _miniAllSlots.Clear();
+        _miniRealCards.Clear();
         _idleMemoryTrimTimer.Stop();
         _idleMemoryTrimTimer.Start();
         SessionClosed?.Invoke();
+
+        if (captureDesktopSnapshot && !wasGameMode && _config.EnableDualWheel && closedDesktopId != Guid.Empty)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(320);
+                if (_isOpen) return;
+                VirtualDesktopHelper.CaptureCurrentDesktopSnapshotIfStale(closedDesktopId, monitorBounds, minIntervalSeconds: 12);
+            });
+        }
     }
 
     public void ScheduleIdleMemoryTrim()
@@ -426,17 +744,29 @@ public partial class SwitcherOverlayWindow : Window
 
     public void DisposeResources()
     {
+        if (_highResTimerActive)
+        {
+            _highResTimerActive = false;
+            Win32.timeEndPeriod(1);
+        }
+        if (_priorityBoosted)
+        {
+            _priorityBoosted = false;
+            SetProcessPrioritySafe(ProcessPriorityClass.Normal);
+        }
         StopAllLiveStreams(cacheSnapshots: false);
         _wgcManager.Dispose();
     }
 
     private void SyncLiveStreams()
     {
+        // In game performance mode, disable live WGC streams completely so zero GPU readback competes with the 3D game.
         if (!_isOpen || _realCards.Count == 0 ||
+            _isGamePerformanceActive ||
             _config.PreviewMode == WindowPreviewMode.StaticHdSnapshot ||
             !_wgcManager.IsAvailable)
         {
-            StopAllLiveStreams(cacheSnapshots: true);
+            StopAllLiveStreams(cacheSnapshots: !_isGamePerformanceActive);
             return;
         }
 
@@ -486,9 +816,14 @@ public partial class SwitcherOverlayWindow : Window
         }
 
         // Start streams for newly desired cards.
-        int frameIntervalMs = _config.PreviewMode == WindowPreviewMode.LiveFocusedOnly ? 16 : 33;
+        // In game performance mode, avoid live WGC GPU readback on the saturated 3D game window
+        // and relax capture rate so the wheel animation stays completely stutter-free.
+        int frameIntervalMs = _isGamePerformanceActive
+            ? 66
+            : (_config.PreviewMode == WindowPreviewMode.LiveFocusedOnly ? 16 : 33);
         foreach (var h in desiredHandles)
         {
+            if (_isGamePerformanceActive && h == _activeGameHwnd) continue;
             if (_liveStreams.ContainsKey(h)) continue;
             var card = _realCards.FirstOrDefault(c => c.WindowItem?.Handle == h);
             if (card == null) continue;
@@ -503,7 +838,8 @@ public partial class SwitcherOverlayWindow : Window
                 {
                     if (!_isOpen || _sessionId != capturedSession) return;
                     card.SetPreview(wb, isLiveStream: true);
-                });
+                },
+                () => _isWheelAnimating);
 
             if (stream != null)
             {
@@ -517,20 +853,24 @@ public partial class SwitcherOverlayWindow : Window
         if (!_liveStreams.TryGetValue(hwnd, out var entry)) return;
         _liveStreams.Remove(hwnd);
 
-        // Save compact JPEG directly from the current WriteableBitmap without cloning a 10MB WIC bitmap!
-        if (cacheSnapshot && entry.Stream.CurrentBitmap != null)
+        // Grab a frozen snapshot quickly on UI thread, then offload JPEG compression AND
+        // WinRT/D3D11 stream teardown onto a background thread so UI scrolling never stalls.
+        BitmapSource? frozen = cacheSnapshot ? entry.Stream.CaptureFrozenSnapshot() : null;
+        var streamToDispose = entry.Stream;
+
+        if (_isOpen && frozen != null)
         {
-            _enumerator.UpdateCachedPreview(hwnd, entry.Stream.CurrentBitmap);
+            entry.Card.FreezeCurrentLiveFrame(frozen);
         }
 
-        // Only freeze a UI clone onto the card if the overlay is still open (scrolling between cards).
-        BitmapSource? cardFrozen = (_isOpen && cacheSnapshot) ? entry.Stream.CaptureFrozenSnapshot() : null;
-        entry.Stream.Dispose();
-
-        if (cardFrozen != null)
+        _ = Task.Run(() =>
         {
-            entry.Card.FreezeCurrentLiveFrame(cardFrozen);
-        }
+            if (frozen != null)
+            {
+                _enumerator.UpdateCachedPreview(hwnd, frozen);
+            }
+            streamToDispose.Dispose();
+        });
     }
 
     private void StopAllLiveStreams(bool cacheSnapshots)
@@ -545,26 +885,124 @@ public partial class SwitcherOverlayWindow : Window
 
     private void OnCompositionRendering(object? sender, EventArgs e)
     {
-        if (!_isOpen || _allSlots.Count == 0) return;
+        if (!_isOpen) return;
 
         long now = Stopwatch.GetTimestamp();
         double dt = (now - _lastRenderTick) / (double)Stopwatch.Frequency;
         _lastRenderTick = now;
+
+        if (_config.ShowFpsCounter)
+        {
+            _fpsFrameCount++;
+            double fpsElapsed = (now - _fpsWindowStartTick) / (double)Stopwatch.Frequency;
+            if (fpsElapsed >= 0.25)
+            {
+                int fps = (int)Math.Round(_fpsFrameCount / fpsElapsed);
+                FpsText.Text = $"{fps} FPS";
+                _fpsFrameCount = 0;
+                _fpsWindowStartTick = now;
+            }
+        }
+
         dt = Math.Clamp(dt, 0.001, 0.05);
+        double alpha = 1.0 - Math.Exp(-_config.SmoothLambda * dt);
 
-        double diff = _targetPosition - _currentPosition;
-        if (Math.Abs(diff) < 0.0005)
+        bool mainChanged = false;
+        if (_allSlots.Count > 0)
         {
-            if (_currentPosition == _targetPosition) return;
-            _currentPosition = _targetPosition;
-        }
-        else
-        {
-            double alpha = 1.0 - Math.Exp(-_config.SmoothLambda * dt);
-            _currentPosition += diff * alpha;
+            double diff = _targetPosition - _currentPosition;
+            if (Math.Abs(diff) < 0.0005)
+            {
+                if (_currentPosition != _targetPosition)
+                {
+                    _currentPosition = _targetPosition;
+                    mainChanged = true;
+                }
+            }
+            else
+            {
+                _currentPosition += diff * alpha;
+                mainChanged = true;
+            }
         }
 
-        UpdateCardLayouts();
+        bool miniChanged = false;
+        if (_isDualWheelActive && _miniAllSlots.Count > 0)
+        {
+            double miniDiff = _miniTargetPosition - _miniCurrentPosition;
+            if (Math.Abs(miniDiff) < 0.0005)
+            {
+                if (_miniCurrentPosition != _miniTargetPosition)
+                {
+                    _miniCurrentPosition = _miniTargetPosition;
+                    miniChanged = true;
+                }
+            }
+            else
+            {
+                _miniCurrentPosition += miniDiff * alpha;
+                miniChanged = true;
+            }
+        }
+
+        if (mainChanged) UpdateCardLayouts();
+        if (miniChanged) UpdateMiniWheelLayouts();
+
+        _isWheelAnimating = Math.Abs(_targetPosition - _currentPosition) > 0.008 ||
+                            (_isDualWheelActive && Math.Abs(_miniTargetPosition - _miniCurrentPosition) > 0.008);
+    }
+
+    private void ComputeArcBaseGeometry(
+        out double centerX,
+        out double centerY,
+        out bool isHorizontalArc,
+        out bool isLeftSide,
+        out bool isTopSide,
+        out double vRadius,
+        out double vAnchorCenterX,
+        out double vCircleCenterX,
+        out double hRadiusX,
+        out double hRadiusY,
+        out double hAnchorCenterY,
+        out double hCircleCenterY)
+    {
+        double screenW = Width;
+        double screenH = Height;
+        centerX = screenW * 0.5;
+        centerY = screenH * 0.5;
+
+        isHorizontalArc = _config.Side == ArcSide.Top || _config.Side == ArcSide.Bottom;
+        isLeftSide = _config.Side == ArcSide.Left;
+        isTopSide = _config.Side == ArcSide.Top;
+
+        // In Dual-Wheel mode (Right / Left), nudge the Main Wheel subtly inward so both concentric wheels
+        // sit in harmonious balance with generous separation and zero corner overlap.
+        double effectiveAnchorRatio = _isDualWheelActive
+            ? Math.Clamp(_config.ArcAnchorXRatio - 0.048, 0.42, 0.78)
+            : _config.ArcAnchorXRatio;
+
+        // Vertical arc (Right / Left) geometry
+        vRadius = screenH * _config.ArcRadiusHeightRatio;
+        vAnchorCenterX = isLeftSide
+            ? screenW * (1.0 - effectiveAnchorRatio) - _cardWidth * 0.30
+            : screenW * effectiveAnchorRatio + _cardWidth * 0.30;
+        vCircleCenterX = isLeftSide
+            ? vAnchorCenterX - vRadius
+            : vAnchorCenterX + vRadius;
+
+        // Horizontal flat elliptical arc (Top / Bottom) geometry
+        hRadiusX = screenW * _config.ArcRadiusHeightRatio * 1.15;
+        hRadiusY = hRadiusX * 0.34;
+        double edgeOffsetRatio = Math.Clamp(1.0 - _config.ArcAnchorXRatio, 0.14, 0.45);
+        double effectiveEdgeOffset = _isDualWheelActive
+            ? Math.Clamp(edgeOffsetRatio * 0.68 + 0.075, 0.16, 0.38)
+            : edgeOffsetRatio * 0.68;
+        hAnchorCenterY = isTopSide
+            ? screenH * effectiveEdgeOffset + _cardHeight * 0.25
+            : screenH * (1.0 - effectiveEdgeOffset) - _cardHeight * 0.25;
+        hCircleCenterY = isTopSide
+            ? hAnchorCenterY - hRadiusY
+            : hAnchorCenterY + hRadiusY;
     }
 
     private void UpdateCardLayouts()
@@ -573,36 +1011,24 @@ public partial class SwitcherOverlayWindow : Window
 
         double screenW = Width;
         double screenH = Height;
-        double centerX = screenW * 0.5;
-        double centerY = screenH * 0.5;
 
-        bool isHorizontalArc = _config.Side == ArcSide.Top || _config.Side == ArcSide.Bottom;
-        bool isLeftSide = _config.Side == ArcSide.Left;
-        bool isTopSide = _config.Side == ArcSide.Top;
+        ComputeArcBaseGeometry(
+            out double centerX,
+            out double centerY,
+            out bool isHorizontalArc,
+            out bool isLeftSide,
+            out bool isTopSide,
+            out double vRadius,
+            out _,
+            out double vCircleCenterX,
+            out double hRadiusX,
+            out double hRadiusY,
+            out _,
+            out double hCircleCenterY);
 
         double angleStepRad = _config.AngleStepDegrees * Math.PI / 180.0;
         double twoSigmaSq = 2.0 * _config.PopoutSigma * _config.PopoutSigma;
-
-        // Vertical arc (Right / Left) geometry
-        double vRadius = screenH * _config.ArcRadiusHeightRatio;
-        double vAnchorCenterX = isLeftSide
-            ? screenW * (1.0 - _config.ArcAnchorXRatio) - _cardWidth * 0.30
-            : screenW * _config.ArcAnchorXRatio + _cardWidth * 0.30;
-        double vCircleCenterX = isLeftSide
-            ? vAnchorCenterX - vRadius
-            : vAnchorCenterX + vRadius;
         double hPopoutDistance = screenW * _config.PopoutDistanceWidthRatio;
-
-        // Horizontal flat elliptical arc (Top / Bottom) geometry
-        double hRadiusX = screenW * _config.ArcRadiusHeightRatio * 1.15;
-        double hRadiusY = hRadiusX * 0.34; // Flatter, wider arc tailored for widescreen monitors
-        double edgeOffsetRatio = Math.Clamp(1.0 - _config.ArcAnchorXRatio, 0.14, 0.45);
-        double hAnchorCenterY = isTopSide
-            ? screenH * (edgeOffsetRatio * 0.68) + _cardHeight * 0.25
-            : screenH * (1.0 - edgeOffsetRatio * 0.68) - _cardHeight * 0.25;
-        double hCircleCenterY = isTopSide
-            ? hAnchorCenterY - hRadiusY
-            : hAnchorCenterY + hRadiusY;
         double vPopoutDistance = screenH * _config.PopoutDistanceWidthRatio * 1.25;
 
         bool seamlessWrap = _config.WrapAroundScroll && _realCards.Count >= 3;
@@ -683,6 +1109,120 @@ public partial class SwitcherOverlayWindow : Window
         }
     }
 
+    private void UpdateMiniWheelLayouts()
+    {
+        if (!_isDualWheelActive || _miniAllSlots.Count == 0) return;
+
+        double screenW = Width;
+        double screenH = Height;
+
+        ComputeArcBaseGeometry(
+            out double centerX,
+            out double centerY,
+            out bool isHorizontalArc,
+            out bool isLeftSide,
+            out bool isTopSide,
+            out double vRadius,
+            out double vAnchorCenterX,
+            out _,
+            out double hRadiusX,
+            out double hRadiusY,
+            out double hAnchorCenterY,
+            out _);
+
+        const int miniMaxVisibleSide = 4;
+        double miniAngleStepRad = Math.Clamp(_config.AngleStepDegrees * 1.32, 14.5, 22.0) * Math.PI / 180.0;
+
+        // Vertical concentric inner arc (Right / Left): sits closer to the screen edge so corners never overlap Big Wheel.
+        double radialGap = Math.Max(54.0, screenW * 0.042);
+        double vRadialOffset = _cardWidth * 0.52 + _miniCardWidth * 0.50 + radialGap;
+        double rawMiniAnchorX = isLeftSide
+            ? vAnchorCenterX - vRadialOffset
+            : vAnchorCenterX + vRadialOffset;
+        double minSafeX = _miniCardWidth * 0.52 + 10.0;
+        double maxSafeX = Math.Max(minSafeX, screenW - _miniCardWidth * 0.52 - 10.0);
+        double miniAnchorCenterX = Math.Clamp(rawMiniAnchorX, minSafeX, maxSafeX);
+
+        double miniVRadius = Math.Clamp(
+            vRadius * 0.66,
+            Math.Max(_miniCardHeight * 1.55, screenH * 0.25),
+            Math.Max(vRadius * 0.78, _miniCardHeight * 1.65));
+        double miniVCircleCenterX = isLeftSide
+            ? miniAnchorCenterX - miniVRadius
+            : miniAnchorCenterX + miniVRadius;
+
+        // Horizontal concentric inner elliptical arc (Top / Bottom): sits cleanly between the Big Wheel and screen edge.
+        double hRadialGap = Math.Max(14.0, screenH * 0.014);
+        double hRadialOffset = _cardHeight * 0.47 + _miniCardHeight * 0.50 + hRadialGap;
+        double rawMiniAnchorY = isTopSide
+            ? hAnchorCenterY - hRadialOffset
+            : hAnchorCenterY + hRadialOffset;
+        double minSafeY = _miniCardHeight * 0.54 + 12.0;
+        double maxSafeY = Math.Max(minSafeY, screenH - _miniCardHeight * 0.54 - 12.0);
+        double miniAnchorCenterY = Math.Clamp(rawMiniAnchorY, minSafeY, maxSafeY);
+
+        double miniHRadiusX = hRadiusX * 0.68;
+        double miniHRadiusY = hRadiusY * 0.68;
+        double miniHCircleCenterY = isTopSide
+            ? miniAnchorCenterY - miniHRadiusY
+            : miniAnchorCenterY + miniHRadiusY;
+
+        int centeredSlot = (int)Math.Round(_miniTargetPosition);
+
+        for (int i = 0; i < _miniAllSlots.Count; i++)
+        {
+            var card = _miniAllSlots[i];
+            double delta = card.SlotIndex - _miniCurrentPosition;
+            double absDelta = Math.Abs(delta);
+
+            if (absDelta > miniMaxVisibleSide + 0.8)
+            {
+                card.Visibility = Visibility.Collapsed;
+                continue;
+            }
+
+            card.Visibility = Visibility.Visible;
+
+            double theta = delta * miniAngleStepRad;
+            double finalCenterX;
+            double finalCenterY;
+
+            // No focus pop-out on the Small Wheel: cards ride smoothly along the concentric inner arc.
+            if (isHorizontalArc)
+            {
+                finalCenterX = centerX + miniHRadiusX * Math.Sin(theta);
+                finalCenterY = isTopSide
+                    ? miniHCircleCenterY + miniHRadiusY * Math.Cos(theta)
+                    : miniHCircleCenterY - miniHRadiusY * Math.Cos(theta);
+            }
+            else
+            {
+                finalCenterX = isLeftSide
+                    ? miniVCircleCenterX + miniVRadius * Math.Cos(theta)
+                    : miniVCircleCenterX - miniVRadius * Math.Cos(theta);
+                finalCenterY = centerY + miniVRadius * Math.Sin(theta);
+            }
+
+            double edgeT = Math.Clamp(absDelta / miniMaxVisibleSide, 0.0, 1.0);
+            double finalScale = 1.02 - 0.22 * edgeT;
+
+            double opacity = Math.Clamp(1.0 - Math.Pow(edgeT, 1.7) * 0.62, 0.28, 1.0);
+            if (absDelta > miniMaxVisibleSide)
+            {
+                double fadeOut = 1.0 - (absDelta - miniMaxVisibleSide) / 0.8;
+                opacity *= Math.Clamp(fadeOut, 0.0, 1.0);
+            }
+
+            int zIndex = 500 - (int)Math.Round(absDelta * 80);
+            bool isCenteredSelected = _desktopWheelInteracted && !card.IsPlaceholder && card.SlotIndex == centeredSlot;
+
+            double x = finalCenterX - _miniCardWidth * 0.5;
+            double y = finalCenterY - _miniCardHeight * 0.5;
+
+            card.UpdateVisualState(x, y, finalScale, opacity, isCenteredSelected, zIndex);
+        }
+    }
+
     private void PositionOnScreen(Rectangle physicalBounds)
     {
         double dpiScaleX = 1.0;
@@ -700,6 +1240,9 @@ public partial class SwitcherOverlayWindow : Window
             dpiScaleX = g.DpiX / 96.0;
             dpiScaleY = g.DpiY / 96.0;
         }
+
+        _dpiScaleX = dpiScaleX;
+        _dpiScaleY = dpiScaleY;
 
         Left = physicalBounds.Left / dpiScaleX;
         Top = physicalBounds.Top / dpiScaleY;
@@ -719,6 +1262,15 @@ public partial class SwitcherOverlayWindow : Window
         }
         var margins = new Win32.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         Win32.DwmExtendFrameIntoClientArea(_hwnd, ref margins);
+
+        if (_isGamePerformanceActive)
+        {
+            // Bypass expensive full-screen DWM Acrylic blur over a 99%-loaded 3D game;
+            // use a lightweight translucent scrim so the wheel renders at full smoothness.
+            SetDwmAccent(Win32.AccentState.ACCENT_DISABLED, 0);
+            BackdropTint.Fill = _isDarkTheme ? GameDarkScrim : GameLightScrim;
+            return;
+        }
 
         if (!_config.EnableBackgroundBlur || _config.FastBlurRadius <= 0)
         {
@@ -782,6 +1334,72 @@ public partial class SwitcherOverlayWindow : Window
         finally
         {
             Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    private static bool DetectFullscreenGame(Rectangle monitorBounds, List<WindowItem> windows, out IntPtr gameHwnd)
+    {
+        gameHwnd = IntPtr.Zero;
+        IntPtr fg = Win32.GetForegroundWindow();
+
+        // 1. Check Windows native fullscreen D3D / busy notification state.
+        bool qunsFullscreen = false;
+        if (Win32.SHQueryUserNotificationState(out var state) == 0)
+        {
+            qunsFullscreen = state == Win32.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN ||
+                             state == Win32.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY;
+        }
+
+        if (qunsFullscreen && fg != IntPtr.Zero)
+        {
+            var fgItem = windows.FirstOrDefault(w => w.Handle == fg);
+            if (fgItem == null || string.IsNullOrEmpty(fgItem.ProcessName) ||
+                !NonGameProcessNames.Contains(fgItem.ProcessName))
+            {
+                gameHwnd = fg;
+                return true;
+            }
+        }
+
+        // 2. Scan ALL non-minimized switchable windows (not just foreground!) for active borderless/fullscreen 3D games.
+        //    Handles DPI-scaled games (e.g. 2194x1234 on 4K 175% DPI) and 3D games still saturating GPU behind another window!
+        const long WS_POPUP = 0x80000000L;
+        foreach (var w in windows)
+        {
+            if (w.IsMinimized || w.Handle == IntPtr.Zero) continue;
+            if (!string.IsNullOrEmpty(w.ProcessName) && NonGameProcessNames.Contains(w.ProcessName))
+                continue;
+
+            if (!Win32.GetWindowRect(w.Handle, out var rect)) continue;
+            long style = Win32.GetWindowLongPtr(w.Handle, Win32.GWL_STYLE).ToInt64();
+            bool hasCaption = (style & Win32.WS_CAPTION) == Win32.WS_CAPTION;
+            bool isPopup = (style & WS_POPUP) != 0;
+
+            bool coversMonitor = rect.Width >= monitorBounds.Width - 2 &&
+                                 rect.Height >= monitorBounds.Height - 2;
+            bool isBorderlessGamePopup = isPopup && !hasCaption && rect.Left <= 4 && rect.Top <= 4 &&
+                                         rect.Width >= 1024 && rect.Height >= 600;
+
+            if ((coversMonitor && !hasCaption) || isBorderlessGamePopup)
+            {
+                gameHwnd = w.Handle;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void SetProcessPrioritySafe(ProcessPriorityClass priority)
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            proc.PriorityClass = priority;
+        }
+        catch
+        {
+            // Ignore if priority change is not permitted.
         }
     }
 

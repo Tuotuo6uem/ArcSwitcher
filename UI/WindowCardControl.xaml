@@ -101,24 +101,20 @@
     </UserControl.RenderTransform>
 
     <Grid>
-        <!-- 独立缓存的底层阴影层 -->
-        <Border x:Name="ShadowLayer"
-                Margin="1.5"
-                CornerRadius="18"
-                Background="#FFFFFFFF"
-                IsHitTestVisible="False">
-            <Border.CacheMode>
-                <BitmapCache RenderAtScale="1.0" SnapsToDevicePixels="False" />
-            </Border.CacheMode>
-            <Border.Effect>
-                <DropShadowEffect x:Name="CardShadow"
-                                  BlurRadius="28"
-                                  ShadowDepth="8"
-                                  Direction="270"
-                                  Opacity="0.28"
-                                  Color="#101828" />
-            </Border.Effect>
-        </Border>
+        <!-- 零着色器多层柔和环境阴影（替代高开销 D3D9 DropShadowEffect，保持悬浮立体感且不掉帧） -->
+        <Grid x:Name="ShadowLayer"
+              IsHitTestVisible="False"
+              Opacity="0.85">
+            <Border Margin="-7,-2,-7,-11"
+                    CornerRadius="25"
+                    Background="#0B0F172A" />
+            <Border Margin="-3,0,-3,-6"
+                    CornerRadius="21"
+                    Background="#140F172A" />
+            <Border Margin="0,2,0,-2"
+                    CornerRadius="19"
+                    Background="#1C0F172A" />
+        </Grid>
 
         <!-- 前景内容层：更大的圆角外框 + 内缩同心圆角裁剪预览区 -->
         <Border x:Name="OuterBorder"

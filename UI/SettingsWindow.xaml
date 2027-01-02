@@ -92,6 +92,18 @@
                                 <ColumnDefinition Width="140" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource RowLabel}" Text="轮盘模式" />
+                            <ComboBox x:Name="WheelModeCombo" Grid.Column="1" Height="28" SelectionChanged="OnControlChanged">
+                                <ComboBoxItem Content="双轮盘（窗口大转盘 + 虚拟桌面小转盘）" Tag="True" />
+                                <ComboBoxItem Content="单轮盘（仅当前桌面窗口）" Tag="False" />
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
                             <TextBlock Style="{StaticResource RowLabel}" Text="圆弧所在侧边" />
                             <ComboBox x:Name="SideCombo" Grid.Column="1" Height="28" SelectionChanged="OnControlChanged">
                                 <ComboBoxItem Content="屏幕右侧（焦点向左推出）" Tag="Right" />
@@ -252,9 +264,17 @@
                         </Grid>
 
                         <CheckBox x:Name="HintBarCheck"
+                                  Margin="0,0,0,8"
                                   FontSize="12.5"
                                   Foreground="#FF333B4A"
                                   Content="显示左下角快捷操作提示条"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
+                        <CheckBox x:Name="FpsCounterCheck"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="显示实时渲染帧率（FPS）"
                                   Checked="OnControlChanged"
                                   Unchecked="OnControlChanged" />
                     </StackPanel>
@@ -293,9 +313,17 @@
                                   Unchecked="OnControlChanged" />
 
                         <CheckBox x:Name="HoverCloseCheck"
+                                  Margin="0,0,0,8"
                                   FontSize="12.5"
                                   Foreground="#FF333B4A"
                                   Content="鼠标悬停卡片时显示右上角关闭按钮（×）"
+                                  Checked="OnControlChanged"
+                                  Unchecked="OnControlChanged" />
+
+                        <CheckBox x:Name="GameModeCheck"
+                                  FontSize="12.5"
+                                  Foreground="#FF333B4A"
+                                  Content="全屏游戏时自动启用极速流畅模式（减轻显卡负载防卡顿）"
                                   Checked="OnControlChanged"
                                   Unchecked="OnControlChanged" />
                     </StackPanel>

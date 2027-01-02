@@ -15,7 +15,11 @@
         <!-- 轻度背景柔化遮罩（背景本体由 DWM 原生实时硬件合成，视频与动态壁纸全程播放不暂停） -->
         <Rectangle x:Name="BackdropTint" Fill="Transparent" IsHitTestVisible="False" />
 
-        <!-- 弧形卡片画布 -->
+        <!-- 同心虚拟桌面小转盘画布（双轮盘模式启用） -->
+        <Canvas x:Name="DesktopWheelCanvas"
+                ClipToBounds="True" />
+
+        <!-- 主窗口弧形卡片画布 -->
         <Canvas x:Name="CardsCanvas"
                 ClipToBounds="True" />
 
@@ -30,11 +34,21 @@
                 BorderBrush="#EEFFFFFF"
                 BorderThickness="1"
                 IsHitTestVisible="False">
-            <TextBlock x:Name="HintText"
-                       Foreground="#FF262B36"
-                       FontSize="12"
-                       FontWeight="Medium"
-                       Text="滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  悬停点 × 关闭窗口  ·  Esc 取消" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="HintText"
+                           Foreground="#FF262B36"
+                           FontSize="12"
+                           FontWeight="Medium"
+                           Text="滚轮 / Tab 滚动切换  ·  松开 Alt 或点击卡片确认  ·  悬停点 × 关闭窗口  ·  Esc 取消" />
+                <TextBlock x:Name="FpsText"
+                           Margin="10,0,0,0"
+                           MinWidth="52"
+                           TextAlignment="Right"
+                           Foreground="#FF2563EB"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Text="-- FPS" />
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

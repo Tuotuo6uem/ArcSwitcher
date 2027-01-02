@@ -43,6 +43,9 @@ public sealed class ArcLayoutConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public ArcSide Side { get; set; } = ArcSide.Right;
 
+    /// <summary>是否启用双轮盘模式（大转盘切换当前桌面窗口 + 同心小转盘切换虚拟桌面）。</summary>
+    public bool EnableDualWheel { get; set; } = true;
+
     // --- 圆弧与卡片布局 ---
     /// <summary>右侧圆弧基准水平位置（0.618 为黄金比例，左侧模式会自动镜像）。</summary>
     public double ArcAnchorXRatio { get; set; } = 0.618;
@@ -91,6 +94,9 @@ public sealed class ArcLayoutConfig
     /// <summary>是否显示左下角操作提示条。</summary>
     public bool ShowHintBar { get; set; } = true;
 
+    /// <summary>是否在左下角显示实时渲染帧率（FPS），默认关闭。</summary>
+    public bool ShowFpsCounter { get; set; } = false;
+
     // --- 滚动与交互 ---
     /// <summary>动画跟手度 / 阻尼速度（越大越干脆，越小越柔和）。</summary>
     public double SmoothLambda { get; set; } = 18.0;
@@ -104,6 +110,9 @@ public sealed class ArcLayoutConfig
     /// <summary>是否在鼠标悬停卡片时显示右上角关闭按钮（×）。</summary>
     public bool ShowHoverCloseButton { get; set; } = true;
 
+    /// <summary>检测到全屏游戏时自动启用极速流畅模式（关闭高开销模糊与高频拷帧防卡顿）。</summary>
+    public bool AutoGamePerformanceMode { get; set; } = true;
+
     public int MaxVisibleSideCards { get; set; } = 6;
 
     public void ResetToDefaults()
@@ -111,6 +120,7 @@ public sealed class ArcLayoutConfig
         var def = new ArcLayoutConfig();
         Theme = def.Theme;
         Side = def.Side;
+        EnableDualWheel = def.EnableDualWheel;
         ArcAnchorXRatio = def.ArcAnchorXRatio;
         ArcRadiusHeightRatio = def.ArcRadiusHeightRatio;
         AngleStepDegrees = def.AngleStepDegrees;
@@ -124,9 +134,11 @@ public sealed class ArcLayoutConfig
         TitleBarMode = def.TitleBarMode;
         PreviewMode = def.PreviewMode;
         ShowHintBar = def.ShowHintBar;
+        ShowFpsCounter = def.ShowFpsCounter;
         SmoothLambda = def.SmoothLambda;
         InvertWheelDirection = def.InvertWheelDirection;
         WrapAroundScroll = def.WrapAroundScroll;
         ShowHoverCloseButton = def.ShowHoverCloseButton;
+        AutoGamePerformanceMode = def.AutoGamePerformanceMode;
     }
 }

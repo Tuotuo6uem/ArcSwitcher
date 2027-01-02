@@ -29,6 +29,7 @@ public partial class SettingsWindow : Window
         _isLoading = true;
         try
         {
+            SelectComboByTag(WheelModeCombo, _config.EnableDualWheel.ToString());
             SelectComboByTag(SideCombo, _config.Side.ToString());
             AnchorSlider.Value = _config.ArcAnchorXRatio;
             RadiusSlider.Value = _config.ArcRadiusHeightRatio;
@@ -47,11 +48,13 @@ public partial class SettingsWindow : Window
             PlaceholderOpacitySlider.Value = _config.PlaceholderOpacity;
             PlaceholderOpacitySlider.IsEnabled = _config.ShowPlaceholderFrames;
             HintBarCheck.IsChecked = _config.ShowHintBar;
+            FpsCounterCheck.IsChecked = _config.ShowFpsCounter;
 
             SmoothSlider.Value = _config.SmoothLambda;
             InvertWheelCheck.IsChecked = _config.InvertWheelDirection;
             WrapScrollCheck.IsChecked = _config.WrapAroundScroll;
             HoverCloseCheck.IsChecked = _config.ShowHoverCloseButton;
+            GameModeCheck.IsChecked = _config.AutoGamePerformanceMode;
 
             UpdateValueLabels();
         }
@@ -64,6 +67,12 @@ public partial class SettingsWindow : Window
     private void OnControlChanged(object sender, RoutedEventArgs e)
     {
         if (_isLoading || AnchorValue == null) return;
+
+        if (WheelModeCombo.SelectedItem is ComboBoxItem wheelModeItem &&
+            bool.TryParse(wheelModeItem.Tag?.ToString(), out bool enableDual))
+        {
+            _config.EnableDualWheel = enableDual;
+        }
 
         if (SideCombo.SelectedItem is ComboBoxItem sideItem &&
             Enum.TryParse<ArcSide>(sideItem.Tag?.ToString(), out var side))
@@ -103,11 +112,13 @@ public partial class SettingsWindow : Window
         _config.PlaceholderOpacity = Math.Round(PlaceholderOpacitySlider.Value, 2);
         PlaceholderOpacitySlider.IsEnabled = _config.ShowPlaceholderFrames;
         _config.ShowHintBar = HintBarCheck.IsChecked == true;
+        _config.ShowFpsCounter = FpsCounterCheck.IsChecked == true;
 
         _config.SmoothLambda = Math.Round(SmoothSlider.Value, 0);
         _config.InvertWheelDirection = InvertWheelCheck.IsChecked == true;
         _config.WrapAroundScroll = WrapScrollCheck.IsChecked == true;
         _config.ShowHoverCloseButton = HoverCloseCheck.IsChecked == true;
+        _config.AutoGamePerformanceMode = GameModeCheck.IsChecked == true;
 
         UpdateValueLabels();
         ConfigManager.Save(_config);

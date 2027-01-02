@@ -77,10 +77,10 @@ public sealed class WindowEnumerator
             return true;
         }, IntPtr.Zero);
 
-        // Clean up caches for closed windows.
+        // Clean up caches for closed windows (keep windows on other virtual desktops alive).
         foreach (var key in _jpegCache.Keys)
         {
-            if (!aliveHandles.Contains(key))
+            if (!aliveHandles.Contains(key) && !Win32.IsWindow(key))
             {
                 _jpegCache.TryRemove(key, out _);
                 _lastCacheTicks.TryRemove(key, out _);
@@ -89,6 +89,54 @@ public sealed class WindowEnumerator
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Populates each VirtualDesktopInfo with its open window count, app icons, and fallback cached window preview.
+    /// </summary>
+    public void PopulateDesktopSummaries(IntPtr ownWindowHandle, List<VirtualDesktopInfo> desktops)
+    {
+        var map = new Dictionary<Guid, VirtualDesktopInfo>();
+        foreach (var d in desktops)
+        {
+            if (d.Id != Guid.Empty && !d.IsNewDesktopAction)
+            {
+                map[d.Id] = d;
+            }
+        }
+        if (map.Count == 0) return;
+
+        IntPtr shellWindow = Win32.GetShellWindow();
+        Win32.EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == ownWindowHandle || hwnd == shellWindow)
+                return true;
+
+            if (!IsAltTabWindowCore(hwnd, requireCurrentDesktop: false))
+                return true;
+
+            string title = GetWindowTitle(hwnd);
+            if (string.IsNullOrWhiteSpace(title))
+                return true;
+
+            if (!VirtualDesktopHelper.TryGetWindowDesktopId(hwnd, out Guid desktopId))
+                return true;
+
+            if (!map.TryGetValue(desktopId, out var info))
+                return true;
+
+            info.WindowCount++;
+            if (info.WindowIcons.Count < 4)
+            {
+                var icon = GetOrFetchIcon(hwnd);
+                if (icon != null)
+                {
+                    info.WindowIcons.Add(icon);
+                }
+            }
+
+            return true;
+        }, IntPtr.Zero);
     }
 
     public void UpdateCachedPreview(IntPtr hwnd, BitmapSource? preview)
@@ -392,7 +440,10 @@ public sealed class WindowEnumerator
         }
     }
 
-    private static bool IsAltTabWindow(IntPtr hwnd)
+    private static bool IsAltTabWindow(IntPtr hwnd) =>
+        IsAltTabWindowCore(hwnd, requireCurrentDesktop: true);
+
+    private static bool IsAltTabWindowCore(IntPtr hwnd, bool requireCurrentDesktop)
     {
         if (!Win32.IsWindowVisible(hwnd))
             return false;
@@ -404,9 +455,25 @@ public sealed class WindowEnumerator
         if ((exStyle & Win32.WS_EX_NOACTIVATE) != 0 && (exStyle & Win32.WS_EX_APPWINDOW) == 0)
             return false;
 
-        // Filter cloaked UWP / virtual desktop windows.
-        if (Win32.DwmGetWindowAttribute(hwnd, Win32.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
-            return false;
+        if (requireCurrentDesktop)
+        {
+            // Filter cloaked UWP / virtual desktop windows.
+            if (Win32.DwmGetWindowAttribute(hwnd, Win32.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return false;
+
+            // Also filter windows belonging to other virtual desktops (including minimized ones on other desktops).
+            if (!VirtualDesktopHelper.IsWindowOnCurrentVirtualDesktop(hwnd))
+                return false;
+        }
+        else
+        {
+            // When inspecting windows across all virtual desktops, allow DWM_CLOAKED_SHELL (2)
+            // which Windows uses to hide windows on inactive virtual desktops, while skipping
+            // DWM_CLOAKED_APP (1) suspended UWP shells.
+            if (Win32.DwmGetWindowAttribute(hwnd, Win32.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 &&
+                (cloaked & 1) != 0)
+                return false;
+        }
 
         // Filter system shell classes.
         var classSb = new StringBuilder(128);

@@ -132,7 +132,8 @@ public sealed class WgcCaptureManager : IDisposable
         int maxOutputWidth,
         int minFrameIntervalMs,
         Dispatcher uiDispatcher,
-        Action<WriteableBitmap> onFrameReady)
+        Action<WriteableBitmap> onFrameReady,
+        Func<bool>? shouldPauseUpload = null)
     {
         if (!IsAvailable || hwnd == IntPtr.Zero || _winrtDevice == null)
             return null;
@@ -152,7 +153,8 @@ public sealed class WgcCaptureManager : IDisposable
                 maxOutputWidth,
                 minFrameIntervalMs,
                 uiDispatcher,
-                onFrameReady);
+                onFrameReady,
+                shouldPauseUpload);
 
             stream.Start();
             return stream;
@@ -205,9 +207,11 @@ public sealed class WgcWindowStream : IDisposable
     private readonly IDirect3DDevice _winrtDevice;
     private readonly GraphicsCaptureItem _item;
     private readonly int _maxOutputWidth;
-    private readonly long _minFrameIntervalTicks;
+    private readonly long _baseFrameIntervalTicks;
+    private long _dynamicFrameIntervalTicks;
     private readonly Dispatcher _uiDispatcher;
     private readonly Action<WriteableBitmap> _onFrameReady;
+    private readonly Func<bool>? _shouldPauseUpload;
 
     private Direct3D11CaptureFramePool? _framePool;
     private GraphicsCaptureSession? _session;
@@ -233,7 +237,8 @@ public sealed class WgcWindowStream : IDisposable
         int maxOutputWidth,
         int minFrameIntervalMs,
         Dispatcher uiDispatcher,
-        Action<WriteableBitmap> onFrameReady)
+        Action<WriteableBitmap> onFrameReady,
+        Func<bool>? shouldPauseUpload = null)
     {
         _d3dLock = d3dLock;
         _d3dDevice = d3dDevice;
@@ -241,9 +246,11 @@ public sealed class WgcWindowStream : IDisposable
         _winrtDevice = winrtDevice;
         _item = item;
         _maxOutputWidth = Math.Clamp(maxOutputWidth, 480, 2560);
-        _minFrameIntervalTicks = (long)(Stopwatch.Frequency * (Math.Max(12, minFrameIntervalMs) / 1000.0));
+        _baseFrameIntervalTicks = (long)(Stopwatch.Frequency * (Math.Max(16, minFrameIntervalMs) / 1000.0));
+        _dynamicFrameIntervalTicks = _baseFrameIntervalTicks;
         _uiDispatcher = uiDispatcher;
         _onFrameReady = onFrameReady;
+        _shouldPauseUpload = shouldPauseUpload;
     }
 
     internal void Start()
@@ -323,9 +330,13 @@ public sealed class WgcWindowStream : IDisposable
             catch { }
         }
 
-        // Throttle frame extraction if a UI upload is still queued or within min interval.
+        // Pause D3D11 readback & UI bitmap uploads while the wheel is actively gliding so
+        // CompositionTarget.Rendering keeps 100% exclusive access for silky 120+ FPS animation.
+        if (_shouldPauseUpload?.Invoke() == true) return;
+
+        // Throttle frame extraction if a UI upload is still queued or within adaptive interval.
         long now = Stopwatch.GetTimestamp();
-        if (now - _lastFrameTick < _minFrameIntervalTicks) return;
+        if (now - _lastFrameTick < Volatile.Read(ref _dynamicFrameIntervalTicks)) return;
         if (Interlocked.CompareExchange(ref _uiUpdatePending, 1, 0) != 0) return;
         _lastFrameTick = now;
 
@@ -351,13 +362,14 @@ public sealed class WgcWindowStream : IDisposable
         int capturedW = outW;
         int capturedH = outH;
 
-        _uiDispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        // Dispatch at Background priority so CompositionTarget.Rendering (wheel animation) ALWAYS wins over video frame upload.
+        _uiDispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
+            long uiStart = Stopwatch.GetTimestamp();
             try
             {
                 if (_disposed || _pixelBuffer == null) return;
 
-                bool isNewBitmap = false;
                 if (_writeableBitmap == null ||
                     _writeableBitmap.PixelWidth != capturedW ||
                     _writeableBitmap.PixelHeight != capturedH)
@@ -369,7 +381,6 @@ public sealed class WgcWindowStream : IDisposable
                         96,
                         PixelFormats.Bgra32,
                         null);
-                    isNewBitmap = true;
                 }
 
                 int stride = capturedW * 4;
@@ -379,14 +390,20 @@ public sealed class WgcWindowStream : IDisposable
                     stride,
                     0);
 
-                if (isNewBitmap)
+                _onFrameReady(_writeableBitmap);
+
+                // Adaptive GPU load shedding: if WritePixels stalls under heavy 3D game load, back off capture rate cleanly.
+                double uploadMs = (Stopwatch.GetTimestamp() - uiStart) * 1000.0 / Stopwatch.Frequency;
+                long currentInterval = Volatile.Read(ref _dynamicFrameIntervalTicks);
+                if (uploadMs > 9.0)
                 {
-                    _onFrameReady(_writeableBitmap);
+                    long backedOff = Math.Min(Stopwatch.Frequency / 12, currentInterval + Stopwatch.Frequency / 60);
+                    Volatile.Write(ref _dynamicFrameIntervalTicks, backedOff);
                 }
-                else
+                else if (uploadMs < 4.0 && currentInterval > _baseFrameIntervalTicks)
                 {
-                    // Ensure binding target knows the first frame has arrived.
-                    _onFrameReady(_writeableBitmap);
+                    long recovered = Math.Max(_baseFrameIntervalTicks, currentInterval - Stopwatch.Frequency / 200);
+                    Volatile.Write(ref _dynamicFrameIntervalTicks, recovered);
                 }
             }
             catch
